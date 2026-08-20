@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LabGuardian 局域网后台</title>
+<style>
+:root{color-scheme:dark;--bg:#06111f;--panel:#0d2035;--panel2:#081727;--line:#1d4364;--text:#eef7ff;--muted:#8da8c2;--blue:#238cff;--cyan:#00c2d6;--green:#28d17c;--warn:#f6a623;--red:#ff4d5e}
+*{box-sizing:border-box}body{margin:0;color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Arial,sans-serif;background:radial-gradient(circle at 8% 0,#1b5488 0,#07172a 42%,#020711 100%)}
+.shell{max-width:1240px;margin:0 auto;padding:18px}.top{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:16px}h1{margin:0;font-size:26px}.sub{margin-top:6px;color:var(--muted);font-size:13px}.pill{border:1px solid var(--line);border-radius:999px;background:#0a1c30;padding:9px 13px;color:#c9e9ff;white-space:nowrap}
+.grid{display:grid;grid-template-columns:1.05fr .95fr;gap:16px}.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin-top:16px}.card{background:linear-gradient(180deg,rgba(15,32,54,.97),rgba(8,18,32,.97));border:1px solid var(--line);border-radius:20px;padding:16px;box-shadow:0 18px 44px rgba(0,0,0,.28)}.head{display:flex;align-items:center;justify-content:space-between;margin-bottom:13px}.head h2{margin:0;font-size:18px}.state{font-weight:800;color:var(--green)}
+.hero{display:grid;grid-template-columns:1fr 1fr;gap:12px}.score{min-height:178px;border:1px solid #285177;border-radius:18px;padding:17px;background:linear-gradient(135deg,#122d4f,#0b1a2d)}.score span{color:var(--muted);font-size:13px}.score b{display:block;font-size:56px;line-height:1.08;margin:8px 0}.reason{display:block;color:#d9ecff!important;line-height:1.45}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px}.metric{border:1px solid #1c4163;border-radius:16px;background:var(--panel2);padding:12px}.metric span{display:block;color:var(--muted);font-size:13px}.metric b{font-size:23px}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}button{border:0;border-radius:15px;padding:14px 12px;color:#fff;font-weight:800;font-size:15px;background:var(--blue);cursor:pointer}button:active{transform:scale(.98)}.red{background:var(--red)}.cyan{background:var(--cyan)}.green{background:var(--green)}.warn{background:var(--warn)}
+.live3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px;margin-top:12px}.live{border:1px solid #1c4163;border-radius:16px;background:#081727;padding:11px}.live span{display:block;color:var(--muted);font-size:12px}.live b{display:block;margin-top:5px;font-size:17px}.kv{display:grid;gap:9px}.row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #183653;padding:9px 0}.row span{color:var(--muted);text-align:right}.row b{font-size:15px}
+.fusion{display:grid;grid-template-columns:1fr 1fr;gap:10px}.bar{border:1px solid #1c4163;border-radius:16px;background:var(--panel2);padding:12px}.bar .label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}.bar small{color:var(--muted)}.track{height:11px;border-radius:99px;background:#1a3048;overflow:hidden}.fill{height:100%;width:0;border-radius:99px;background:var(--cyan)}
+canvas{width:100%;height:278px;border:1px solid #1c4163;border-radius:16px;background:#06111f}.baseList{display:grid;gap:8px;margin-top:10px}.baseRow{display:grid;grid-template-columns:72px 1fr 122px;gap:10px;align-items:center;border:1px solid #173754;border-radius:14px;background:#0a1728;padding:10px}.baseRow b{font-size:15px}.baseRow span{color:var(--muted);font-size:13px;text-align:right}.dev{position:relative;height:11px;border-radius:99px;background:linear-gradient(90deg,#ff4d5e 0,#f6a623 23%,#2ecc71 42%,#2ecc71 58%,#f6a623 77%,#ff4d5e 100%)}.marker{position:absolute;top:-4px;width:5px;height:19px;border-radius:4px;background:#fff;box-shadow:0 0 10px rgba(255,255,255,.75);left:50%}
+.timeline{display:grid;gap:8px;max-height:252px;overflow:auto;padding-right:2px}.event{border:1px solid #173754;border-radius:14px;padding:10px;background:#0a1728}.event b{display:block;margin-bottom:4px}.event span{color:var(--muted);font-size:13px;line-height:1.45}
+.patrolBox{display:grid;grid-template-columns:1.25fr .75fr;gap:14px;align-items:stretch}.patrolViewport{aspect-ratio:16/9;min-height:260px;overflow:hidden;border:1px solid #1c4163;border-radius:18px;background:#020711;display:grid;place-items:center}.patrolImg{width:100%;height:100%;object-fit:contain}.patrolInfo{border:1px solid #1c4163;border-radius:18px;background:#081727;padding:14px;display:grid;gap:10px;align-content:start}.patrolInfo b{font-size:18px}.patrolInfo span{color:var(--muted);line-height:1.5}.patrolControls{display:grid;grid-template-columns:1fr 1fr;gap:8px}.patrolControls button{padding:11px 8px;font-size:13px}
+@media(max-width:900px){.grid,.grid3,.hero,.fusion{grid-template-columns:1fr}.top{flex-direction:column}.pill{white-space:normal}.metrics,.live3{grid-template-columns:1fr 1fr}.baseRow{grid-template-columns:64px 1fr}.patrolBox{grid-template-columns:1fr}.patrolViewport{min-height:210px}}
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="top">
+    <div><h1>LabGuardian 局域网后台</h1><div class="sub">P4 主控实时风险 · 自适应基线 · 手机处置 · 安全简报</div></div>
+    <div class="pill" id="addr">正在读取地址...</div>
+  </header>
+
+  <section class="grid">
+    <div class="card">
+      <div class="head"><h2>安全态势</h2><span class="state" id="riskState">待采样</span></div>
+      <div class="hero">
+        <div class="score"><span>P4 融合风险输出</span><b id="riskScore">--</b><span class="reason" id="riskReason">等待 P4 实时数据</span></div>
+        <div class="metrics">
+          <div class="metric"><span>温度</span><b id="temp">--</b></div><div class="metric"><span>湿度</span><b id="hum">--</b></div>
+          <div class="metric"><span>CO2</span><b id="co2">--</b></div><div class="metric"><span>烟雾</span><b id="smoke">--</b></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="head"><h2>远程处置中心</h2><span class="state" id="actState">待命</span></div>
+      <div class="actions">
+        <button onclick="act('door_open')">临时开门</button><button class="red" onclick="act('door_close')">立即锁门</button>
+        <button class="cyan" onclick="act('fan_on')">打开风扇</button><button onclick="act('fan_off')">关闭风扇</button>
+        <button class="warn" onclick="act('buzzer_on')">蜂鸣告警</button><button class="green" onclick="act('buzzer_off')">关闭蜂鸣</button>
+      </div>
+      <div class="live3">
+        <div class="live"><span>门禁状态</span><b id="door">--</b></div>
+        <div class="live"><span>风扇状态</span><b id="fan">--</b></div>
+        <div class="live"><span>蜂鸣器</span><b id="buzzer">--</b></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="grid" style="margin-top:16px">
+    <div class="card">
+      <div class="head"><h2>环境基线偏移</h2><span class="state" id="baseState">学习中</span></div>
+      <canvas id="baseCanvas" width="760" height="278"></canvas>
+      <div class="baseList">
+        <div class="baseRow"><b>温度</b><div class="dev"><i class="marker" id="mTemp"></i></div><span id="baseTemp">--</span></div>
+        <div class="baseRow"><b>CO2</b><div class="dev"><i class="marker" id="mCo2"></i></div><span id="baseCo2">--</span></div>
+        <div class="baseRow"><b>烟雾</b><div class="dev"><i class="marker" id="mSmoke"></i></div><span id="baseSmoke">--</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="head"><h2>证据融合解释</h2><span class="state">P4 实时值</span></div>
+      <div class="fusion">
+        <div class="bar"><div class="label"><b>传感器规则</b><small>阈值/组合</small><b id="eSensor">--</b></div><div class="track"><div class="fill" id="fSensor"></div></div></div>
+        <div class="bar"><div class="label"><b>基线偏移</b><small>z-score</small><b id="eBase">--</b></div><div class="track"><div class="fill" id="fBase"></div></div></div>
+        <div class="bar"><div class="label"><b>K230 视觉</b><small>待接入</small><b id="eVision">--</b></div><div class="track"><div class="fill" id="fVision"></div></div></div>
+        <div class="bar"><div class="label"><b>融合输出</b><small id="scene">场景 --</small><b id="eFuse">--</b></div><div class="track"><div class="fill" id="fFuse"></div></div></div>
+      </div>
+      <div class="kv" style="margin-top:12px">
+        <div class="row"><b>当前解释</b><span id="fusionExplain">等待数据</span></div>
+        <div class="row"><b>更新状态</b><span id="lastTs">--</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="grid3">
+    <div class="card"><div class="head"><h2>安全简报</h2><span class="state" id="briefState">实时</span></div><div class="kv">
+      <div class="row"><b>巡检次数</b><span id="briefPatrol">--</span></div><div class="row"><b>视觉异常</b><span id="briefVision">--</span></div>
+      <div class="row"><b>传感器告警</b><span id="briefAlarm">--</span></div><div class="row"><b>门禁通过/拒绝</b><span id="briefAccess">--</span></div>
+    </div></div>
+    <div class="card"><div class="head"><h2>状态快照</h2><span class="state" id="snapState">实时</span></div><div class="kv">
+      <div class="row"><b>报警位</b><span id="alarms">--</span></div><div class="row"><b>基线状态</b><span id="baseExplain">--</span></div><div class="row"><b>执行器</b><span id="actSummary">--</span></div><div class="row"><b>访问入口</b><span id="webAddr">--</span></div>
+    </div></div>
+    <div class="card"><div class="head"><h2>事件时间线</h2><span class="state">P4 同步</span></div><div class="timeline" id="events"><div class="event"><b>系统启动</b><span>P4 局域网后台已打开</span></div></div></div>
+  </section>
+  <section class="card" style="margin-top:16px">
+    <div class="head"><h2>K230 巡检图像</h2><span class="state" id="patrolImgState">等待图像</span></div>
+    <div class="patrolBox">
+      <div class="patrolViewport"><img class="patrolImg" id="patrolImg" alt="K230 最新巡检图像"></div>
+      <div class="patrolInfo">
+        <b>USB 图传验证</b>
+        <span id="patrolImgMeta">P4 收到 K230 JPEG 后，会同步缓存到本地 Web。点击 P4 巡检或等待 K230 主动推送后，这里会自动刷新。</span>
+        <div class="patrolControls"><button class="cyan" onclick="forcePatrolImage()">刷新图像</button><button onclick="setPatrolRotation(90)">横向 90°</button><button onclick="setPatrolRotation(-90)">反向 90°</button><button onclick="setPatrolRotation(0)">原始方向</button></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+$('addr').textContent='http://'+location.hostname+'/'; $('webAddr').textContent=location.hostname||'本机';
+function valid(s){return !!s&&(s.temperature>0.1||s.humidity>0.1||s.co2_ppm>0||s.tvoc_ppb>0||s.smoke_raw>0||s.door_open||s.gas_alarm||s.smoke_alarm||s.temp_alarm)}
+function pct(v){return Math.max(0,Math.min(100,Math.round((v||0)*100)))}
+function clamp(n,a,b){return Math.max(a,Math.min(b,n))}
+function colorByPct(p){return p>=70?'#ff4d5e':p>=35?'#f6a623':'#28d17c'}
+function cnScene(s){return({Normal:'正常',FireRisk:'火灾风险',Overheating:'过热',TempHigh:'温度偏高',ChemicalLeak:'挥发气体异常',CO2High:'二氧化碳偏高'}[s]||s||'--')}
+function setEventList(list){const box=$('events');box.innerHTML='';(list&&list.length?list:['暂无事件']).slice(0,5).forEach((msg,i)=>{const e=document.createElement('div');e.className='event';e.innerHTML='<b>'+(i===0?'最新事件':'事件 '+(i+1))+'</b><span>'+String(msg||'暂无事件')+'</span>';box.appendChild(e)})}
+function eventLine(t,msg){const box=$('events');const e=document.createElement('div');e.className='event';e.innerHTML='<b>'+t+'</b><span>'+msg+'</span>';box.prepend(e);while(box.children.length>8)box.lastChild.remove()}
+function bar(id,v,c){const p=pct(v);$('e'+id).textContent=p+'%';$('f'+id).style.width=p+'%';$('f'+id).style.background=c||colorByPct(p)}
+function fmtZ(z){return (z>0?'+':'')+(z||0).toFixed(1)+'σ'}
+function marker(id,z){$(id).style.left=clamp(50+(z||0)*12.5,0,100)+'%'}
+function drawBase(s){
+ const c=$('baseCanvas'),x=c.getContext('2d'),w=c.width,h=c.height,l=68,r=28,t=34,rowH=66;
+ x.clearRect(0,0,w,h);x.fillStyle='#06111f';x.fillRect(0,0,w,h);x.font='12px Microsoft YaHei';x.fillStyle='#cfeaff';x.fillText('实时值相对自适应基线的位置（中心=基线，±3σ 进入异常区）',l,20);
+ const rows=[['温度',s.temperature,'℃',s.baseline?.temp],['CO2',s.co2_ppm,'ppm',s.baseline?.co2],['烟雾',s.smoke_raw,'ADC',s.baseline?.smoke]];
+ rows.forEach((row,i)=>{const y=t+i*rowH+18,x0=l,x1=w-r,bw=x1-x0,m=row[3]||{mean:0,sigma:1,z:0};x.fillStyle='#8faac4';x.fillText(row[0],14,y+5);x.fillStyle='rgba(255,77,94,.22)';x.fillRect(x0,y-12,bw*.125,24);x.fillRect(x0+bw*.875,y-12,bw*.125,24);x.fillStyle='rgba(246,166,35,.22)';x.fillRect(x0+bw*.125,y-12,bw*.25,24);x.fillRect(x0+bw*.625,y-12,bw*.25,24);x.fillStyle='rgba(40,209,124,.22)';x.fillRect(x0+bw*.375,y-12,bw*.25,24);x.strokeStyle='#1d4364';x.strokeRect(x0,y-12,bw,24);for(let z=-4;z<=4;z++){const xx=x0+(z+4)/8*bw;x.strokeStyle=z===0?'#cfeaff':'#244b6d';x.beginPath();x.moveTo(xx,y-17);x.lineTo(xx,y+17);x.stroke();if(i===2){x.fillStyle='#8faac4';x.fillText((z>0?'+':'')+z+'σ',xx-10,y+36)}}const px=x0+clamp((m.z+4)/8,0,1)*bw;x.fillStyle='#fff';x.beginPath();x.arc(px,y,6,0,Math.PI*2);x.fill();x.fillStyle='#eef7ff';x.fillText(String(row[1]??'--')+' '+row[2]+' / 基线 '+(m.mean||0).toFixed(row[2]==='℃'?1:0)+' / '+fmtZ(m.z),x0,y-22)})
+}
+function updateBaseRows(s){const ready=!!s.baseline_ready,b=s.baseline||{};$('baseState').textContent=ready?'基线已建立':'学习中';$('baseState').style.color=ready?'#28d17c':'#f6a623';[['Temp',b.temp,s.temperature,' ℃'],['Co2',b.co2,s.co2_ppm,' ppm'],['Smoke',b.smoke,s.smoke_raw,'']].forEach(([id,m,v,u])=>{m=m||{mean:0,sigma:0,z:0};marker('m'+id,m.z||0);$('base'+id).textContent=ready?('当前 '+v+u+' / 基线 '+(m.mean||0).toFixed(u===' ℃'?1:0)+u+' / '+fmtZ(m.z)):'采样学习中'});const maxZ=Math.max(Math.abs(b.temp?.z||0),Math.abs(b.co2?.z||0),Math.abs(b.smoke?.z||0));$('baseExplain').textContent=ready?(maxZ>=3?'存在明显基线偏移':'接近历史基线'):'基线学习中'}
+function applyStatus(s){
+ const pimg=s.patrol_image||{};if(pimg.seq&&pimg.len){$('patrolImgState').textContent='已接收';$('patrolImgState').style.color='#28d17c';$('patrolImgMeta').textContent='序号 '+pimg.seq+' / '+Math.round((pimg.len||0)/1024)+' KB / '+(pimg.age_ms>=0?Math.round(pimg.age_ms/1000)+' 秒前':'刚刚');if(window.lastPatrolSeq!==pimg.seq){window.lastPatrolSeq=pimg.seq;forcePatrolImage()}}else{$('patrolImgState').textContent='等待图像';$('patrolImgState').style.color='#f6a623'}
+ $('lastTs').textContent=new Date().toLocaleTimeString();
+ $('door').textContent=s.door_open?'已开门':'已锁门';$('door').style.color=s.door_open?'#f6a623':'#28d17c';
+ $('fan').textContent=s.fan_on?'运行':'关闭';$('fan').style.color=s.fan_on?'#00c2d6':'#8da8c2';
+ $('buzzer').textContent=s.buzzer_on?'告警中':'关闭';$('buzzer').style.color=s.buzzer_on?'#ff4d5e':'#8da8c2';
+ $('actSummary').textContent='门禁'+(s.door_open?'开':'关')+' / 风扇'+(s.fan_on?'开':'关')+' / 蜂鸣'+(s.buzzer_on?'开':'关');
+ $('alarms').textContent=[s.temp_alarm?'温度':'',s.gas_alarm?'气体':'',s.smoke_alarm?'烟雾':''].filter(Boolean).join('、')||'无';
+ const b=s.briefing||{};$('briefPatrol').textContent=(b.patrols??0)+' 次';$('briefVision').textContent=(b.vision_abnormal??0)+' 次';$('briefAlarm').textContent=(b.sensor_alarms??0)+' 次';$('briefAccess').textContent=(b.access_granted??0)+' / '+(b.access_denied??0);setEventList(b.events);
+ if(!valid(s)){['temp','hum','co2','smoke'].forEach(id=>$(id).textContent='--');$('riskScore').textContent='--';$('riskState').textContent='待采样';$('riskReason').textContent='未收到有效传感器数据。若 S3 正在预热，这是正常状态。';drawBase({baseline:{}});return}
+ $('temp').textContent=(s.temperature||0).toFixed(1)+' ℃';$('hum').textContent=Math.round(s.humidity||0)+' %';$('co2').textContent=(s.co2_ppm||0)+' ppm';$('smoke').textContent=s.smoke_raw||0;
+ const rf=pct(s.risk_fused),rl=pct(s.risk_load),rs=pct(s.risk_sensor),rb=pct(s.risk_baseline),rv=pct(s.risk_vision);$('riskScore').textContent=rf+'%';$('riskState').textContent=rf>=70?'告警':rf>=35?'预警':'正常';$('riskState').style.color=colorByPct(rf);$('riskReason').textContent='融合输入：规则 '+rs+'%，基线 '+rb+'%，K230/视觉 '+rv+'%；环境负荷 '+rl+'%（非报警输入）';
+ bar('Sensor',s.risk_sensor);bar('Base',s.risk_baseline);bar('Vision',s.risk_vision,'#00c2d6');bar('Fuse',s.risk_fused);$('scene').textContent='场景 '+cnScene(s.scene);$('fusionExplain').textContent=rf>=35?'建议进入处置中心复核执行器状态':'融合风险为低；环境负荷仅用于趋势观察';updateBaseRows(s);drawBase(s)
+}
+async function refreshStatus(){try{const r=await fetch('/api/status?ts='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);applyStatus(await r.json())}catch(e){$('riskState').textContent='连接异常';$('riskState').style.color='#ff4d5e';eventLine('连接异常','无法读取 P4 状态，请确认手机与 P4 在同一局域网')}}
+async function act(cmd){const name={door_open:'临时开门',door_close:'立即锁门',fan_on:'打开风扇',fan_off:'关闭风扇',buzzer_on:'蜂鸣告警',buzzer_off:'关闭蜂鸣'}[cmd]||cmd;$('actState').textContent='执行中';try{const r=await fetch('/api/action?cmd='+encodeURIComponent(cmd)+'&ts='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);$('actState').textContent='已下发';eventLine('远程处置',name+' 已下发，正在回读执行器状态');refreshStatus();setTimeout(refreshStatus,400);setTimeout(refreshStatus,1200)}catch(e){$('actState').textContent='失败';eventLine('远程处置',name+' 下发失败')}}
+let patrolRotation=90,patrolBlob=null;
+function patrolRotationText(){return patrolRotation===90?'顺时针 90°':patrolRotation===-90?'逆时针 90°':'原始方向'}
+function renderPatrolImage(){if(!patrolBlob)return;const src=URL.createObjectURL(patrolBlob),img=new Image();img.onload=()=>{const turn=patrolRotation,swap=Math.abs(turn)===90,c=document.createElement('canvas');c.width=swap?img.naturalHeight:img.naturalWidth;c.height=swap?img.naturalWidth:img.naturalHeight;const x=c.getContext('2d');if(turn===90){x.translate(c.width,0);x.rotate(Math.PI/2)}else if(turn===-90){x.translate(0,c.height);x.rotate(-Math.PI/2)}x.drawImage(img,0,0);$('patrolImg').src=c.toDataURL('image/jpeg',.9);URL.revokeObjectURL(src)};img.onerror=()=>{URL.revokeObjectURL(src);$('patrolImg').src='/api/patrol.jpg?ts='+Date.now()};img.src=src}
+function setPatrolRotation(deg){patrolRotation=deg;renderPatrolImage();const meta=$('patrolImgMeta');if(patrolBlob)meta.textContent='网页显示：'+patrolRotationText()+'；P4 原始 JPEG 与视觉分析输入未修改。'}
+async function forcePatrolImage(){try{const r=await fetch('/api/patrol.jpg?ts='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);patrolBlob=await r.blob();renderPatrolImage()}catch(e){$('patrolImgState').textContent='图像读取失败';$('patrolImgState').style.color='#ff4d5e'}}
+drawBase({baseline:{}});refreshStatus();setInterval(refreshStatus,2000);
+</script>
+</body>
+</html>

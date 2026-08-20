@@ -1,0 +1,7 @@
+dependencies:
+  espressif/esp_video:
+    version: "^2.2.0"
+  espressif/human_face_recognition:
+    version: "^0.3.2"
+  espressif/usb_host_uvc:
+    version: "^2.5.1"

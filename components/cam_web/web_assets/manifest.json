@@ -1,0 +1,15 @@
+{
+  "generatedBy": "web_console/scripts/package-p4-web.mjs",
+  "files": {
+    "app.js.gz": {
+      "bytes": 282246,
+      "sourceBytes": 951959,
+      "sha256": "b5cf14b84cc8e6896845f5959b5b0653a9cc39906c5b296dbd42edc1683085e6"
+    },
+    "app.css.gz": {
+      "bytes": 14996,
+      "sourceBytes": 78821,
+      "sha256": "4eb49a846d07e87f87c775c0aee32e216f5fb60d86865bc08badb105f277a8a3"
+    }
+  }
+}

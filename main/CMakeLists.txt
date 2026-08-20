@@ -1,0 +1,29 @@
+idf_component_register(
+    SRCS "main.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        nvs_flash
+        esp_event
+        esp_timer
+        freertos
+        log
+        project_config
+        sensor_manager
+        actuator_manager
+        ui_manager
+        vision_manager
+        comm_manager
+        decision_engine
+        llm_client
+        push_client
+        audio_manager
+        synth6988
+        slave_ota
+        asr_client
+        k230_client
+        face_recognizer
+        safety_engine
+        uart_sensor
+        cam_web
+        storage_manager
+)

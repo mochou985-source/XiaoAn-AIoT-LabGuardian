@@ -1,0 +1,11 @@
+dependencies:
+  idf: ">=5.3"
+  espressif/esp_wifi_remote: "^1.6.0"
+  espressif/esp_video: "^2.2.0"
+  espressif/esp_codec_dev: "^1.5.10"
+  espressif/usb_host_cdc_acm: "^2.4.0"
+  # ESP32-P4 local wake word engine.  The selected model is configured in
+  # sdkconfig.defaults; no cloud request is made while waiting for the wake word.
+  # 2.4.0 keeps the project's ESP-DL 3.2.4 / ESP-DSP 1.7.0 dependency
+  # graph solvable, and already contains wn9_nihaoxiaoan_tts2.
+  espressif/esp-sr: "2.4.0"
