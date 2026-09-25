@@ -1,0 +1,6 @@
+{
+  "enabled": false,
+  "model": "YOUR_DOUBAO_VISION_MODEL_OR_ENDPOINT",
+  "interval_seconds": 10,
+  "sources": {}
+}

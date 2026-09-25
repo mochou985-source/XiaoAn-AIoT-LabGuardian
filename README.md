@@ -1,107 +1,67 @@
-# 小安 AIoT 实验智护系统
+# 小安 AIoT 实验智护系统 · LabGuardian
 
-> **语音实验智能体 + AIoT 安全监管底座** · 2026 年全国大学生物联网设计竞赛（乐鑫赛道）
+面向电子实验室的安全监管与实验辅助终端。系统由 **ESP32-P4 交互终端、ESP32-S3 传感执行节点、MaixCAM Pro 现场相机和 Web 服务平台**组成：传感器持续监测环境，独立相机提供现场视频，视觉 AI 给出风险核查建议，人员在 P4 屏幕确认风扇、蜂鸣器和演示门禁的操作。
 
-以 ESP32-P4 为主控的实验室值守终端——既能"听懂、看懂、说清"，又能陪学生做实验、保实验室安全、留过程记录，让"实验指导、安全判断、过程记录"在同一个现场闭环里运行。
+安全监管是主线，语音实验指导、知识检索和报告整理是辅助功能。这是可继续开发和联调的产品原型；本仓库不把模型判断、UART 发送成功或软件测试通过当成现场安全保证。
 
----
+## 当前系统链路
 
-## 项目简介
+```mermaid
+flowchart LR
+  S[温湿度 / MQ-2 / SGP30] --> S3[ESP32-S3]
+  P4[ESP32-P4 触摸屏] <-->|UART 状态与指令| S3
+  S3 --> A[风扇 / 蜂鸣器 / SG90 演示门禁]
+  C[本机人脸摄像头] --> P4
+  M[MaixCAM Pro] -->|WiFi JPEG 上行| G[FastAPI 服务平台]
+  G -->|MJPEG 视频| W[Web 工作台]
+  G -->|定时抽取新鲜图像| D[豆包视觉 API]
+  D -->|风险依据与核查建议| G
+  G -->|鉴权后的文字通知| P4
+  P4 <-->|语音识别 / 对话 / 流式合成| V[MiMo 语音与语言服务]
+  G -->|轮询状态 / 事件归档| P4
+```
 
-- **实验指导**：语音唤醒「你好小安」→ 自然语言问答 → 本地知识卡片检索 + 大模型组织回答 → 屏幕提示 + 语音播报
-- **安全监管**：多源传感 + 视觉巡检 → 自适应基线 + D-S 证据融合 → 可解释告警 → 执行器联动 + 手机推送
-- **过程记录**：按步记录 → 自动计算（如单摆周期/g 值/误差）→ 报告归档（Word/PDF）+ 安全日报
+- **P4 ↔ S3**：115200 8N1 UART。S3 上报环境读数与质量信息，P4 屏幕处置中心发送执行指令。
+- **MaixCAM Pro → 平台**：独立 WiFi 上传 JPEG，平台以 MJPEG 提供连续画面；平台默认每 10 秒选一张新鲜图像调用豆包。相机不连接 P4。
+- **平台 → P4**：传递有年龄和帧编号的视觉结论。发现需关注内容时，P4 直接将短文本送入流式 TTS；语音忙或本地报警未处理时拒绝插播，不堆积旧播报。
+- **本机摄像头 → P4**：仅用于本地人脸登记与识别，预览图像逆时针旋转 90°，屏幕 UI 不旋转。
 
-## 系统架构（端云协同五层）
+## 主要功能与边界
 
-| 层 | 组成 | 职责 |
+| 部分 | 当前代码能力 | 实际边界 |
 |---|---|---|
-| 感知层 | ESP32-S3 传感节点（DHT22/SGP30/MQ-2）、P4 摄像头、K230 视觉巡检 | 环境/图像采集与本地预处理 |
-| 传输层 | S3→P4 UART、K230→P4 USB、P4↔云 Wi-Fi 6 / MQTT / HTTP、局域网 Web | 数据汇聚与指令回传 |
-| 边缘智能层 | ESP32-P4（语音智能体、D-S 融合、状态机、人脸识别、Web 服务） | 中控与决策 |
-| 应用层 | 7 寸 LVGL 触摸屏、SYN6988 语音、Web 后台、手机推送 | 学生端 / 教师端交互 |
-| 云端能力层 | 豆包 LLM/VLM、私有 Qwen（局域网网关） | 复杂语义与视觉复核 |
+| 环境监管 | 温湿度、烟雾原始 ADC、eCO₂、TVOC；分通道有效性、预热、掉线、阈值事件锁存 | eCO₂ 不是直接 CO₂ 测量；默认阈值需按现场标定 |
+| 本地处置 | P4 屏幕风扇、蜂鸣器、门禁控制；S3 执行；PING/PONG 与状态回传 | 舵机只是门禁演示；没有门磁、转速等独立物理反馈，不能宣称机械动作已完成 |
+| 视觉监管 | Maix WiFi 视频；平台定时豆包分析；有界结果与鉴权播报接口 | 新链路需真实相机、API 和扬声器联调；无图、超时、过期均不判断为安全 |
+| 人脸识别 | ESP-WHO + ESP-DL 本地检测、登记、识别和预览 | 不替代生产门禁认证，也不从人脸识别推导 Web 教师权限 |
+| 语音交互 | 本地“你好小安”唤醒和“我在”；MiMo ASR、文本流与 24 kHz PCM 流式 TTS | ASR 在录音结束后提交 WAV；当前半双工，无 AEC、无全双工语音打断 |
+| Web 平台 | 节点状态、事件确认、账号、实验知识、指导与报告、视频上行服务 | 事件确认不等于设备复位；Web 远程执行器入口未开放，硬件处置在 P4 屏幕完成 |
 
-## 核心创新
+视觉 AI 仅提示，设备操作由人员确认；有效传感器严重报警走本地固定规则。按实验步骤约束多源证据、硬件动作闭环与全双工实时语音属于后续研发方向，未作为现有完成能力展示。
 
-1. **现场实验智能体「小安」**：65+ 张本地实验知识卡片（RAG），支持工具调用（查环境 / 触发巡检 / 生成日报）与多轮上下文追问。
-2. **自适应基线 + D-S 多源证据融合**：固定阈值守安全底线，Welford 在线基线持续学习实验室背景值压误报；传感 / 基线 / 视觉三路证据按可靠度（0.85 / 0.75 / 0.70）做 Dempster-Shafer 融合，冲突时退回「未知」并提示人工复核，输出可解释结论。
-3. **多端协作 Web 后台**：学生端选实验、按步记录、自动计算、生成报告；教师端统一管理多节点、查看批注；后台集成知识检索与私有 Qwen 问答。
+## 仓库结构
 
-## 硬件清单（约 900 元 / 套）
-
-| 模块 | 型号 | 用途 |
-|---|---|---|
-| 主控 | ESP32-P4-Function-EV-Board + 7 寸触摸屏 | 中控、LVGL、Web/推送 |
-| 传感节点 | ESP32-S3 + DHT22 / SGP30 / MQ-2 | 环境采集与预处理 |
-| 视觉节点 | 庐山派 K230-CanMV + GC2093 摄像头 | USB 视觉巡检 |
-| 语音 | SYN6988 + I2S 麦克风 | 离线唤醒 / 播报 / ASR 采集 |
-| 执行器 | 小风扇、蜂鸣器、SG90 舵机 | 通风 / 报警 / 门禁模拟 |
-| 联网 | 板载 ESP32-C6（Wi-Fi 6 + BLE 5） | 局域网 / 云端通信 |
-
-## 目录结构
-
-```
-├── main/                    # ESP32-P4 固件入口（main.c）
-├── components/              # 自定义组件（22 个）
-│   ├── safety_engine/       #   自适应基线 + D-S 证据融合 + 状态机
-│   ├── decision_engine/     #   控制状态机
-│   ├── llm_client/          #   豆包 LLM / VLM 调用 + 语音 Agent
-│   ├── audio_manager/       #   唤醒 / ASR / TTS 语音链路
-│   ├── vision_manager/      #   视觉巡检调度
-│   ├── face_recognizer/     #   本地人脸识别
-│   ├── comm_manager/        #   WiFi / MQTT / 网络
-│   ├── push_client/         #   手机推送
-│   ├── storage_manager/     #   SD 卡实验记录
-│   ├── actuator_manager/    #   执行器联动
-│   └── project_config/      #   统一配置（含密钥模板）
-├── gateway/                 # 局域网网关（FastAPI + 私有 Qwen + 报告生成）
-├── web_console/             # Web 前端（学生端 / 教师端）
-├── web_console_public/      # Web 前端（公开入口）
-├── k230_patrol.py           # K230 视觉巡检脚本（CanMV）
-├── tools/                   # 构建 / 文档脚本
-├── doc_work/                # 设计文档（.docx）
-└── CMakeLists.txt           # ESP-IDF 工程入口
+```text
+main/                         P4 主程序和任务协调
+components/                   屏幕、音频、人脸、UART、安全规则及所需组件
+firmware/sensor_s3/            完整 S3 ESP-IDF 工程
+tools/maixcam_pro/             MaixPy 摄像头、WiFi 上传和本地视频预览
+gateway/                      FastAPI 平台、账号、事件、视频、豆包分析
+web_console/                  React + Vite 工作台，亦可打包嵌入 P4
+web_console_public/           独立 Web 界面工程（需配置可达的后端）
+sdcard_pack/                   实验知识与语音辅助资源
+tests/                        协议、流式解析与服务接口测试
+docs/                         部署、语音链路、验证与依赖说明
 ```
 
-## 编译与运行
+## 开始部署
 
-### 1. 固件（ESP32-P4，ESP-IDF）
+1. 阅读 [部署说明](docs/LAN_GATEWAY_DEPLOYMENT.md)，先启动网关和 Web。
+2. 按 [S3 接线及协议](firmware/sensor_s3/UART_LINK.md)构建 S3，再构建根目录 P4 工程。
+3. 按 [MaixCAM Pro 配置](tools/maixcam_pro/README.md)上传摄像头程序。
+4. 注册视频源，配置上传密钥、豆包模型和 P4 通知密钥，步骤见 [平台视觉链路](gateway/VIDEO_UPLINK.md)。
+5. 按 [联调清单](docs/PRODUCT_PROTOTYPE.md)逐项验收。
 
-```bash
-# 需要 ESP-IDF v5.x 环境
-idf.py set-target esp32p4
-idf.py build
-idf.py -p <PORT> flash monitor
-```
+真实 WiFi 密码、API Key、视频上传密钥及通知密钥都只写在本地配置中。仓库提供模板，不包含人脸数据库、实验录像、账号数据库和个人文档。
 
-第三方库（esp-dl / esp-who）体积较大，未随仓库提交，请从乐鑫官方仓库获取后放入 `components/`。
-
-### 2. 局域网网关（私有 Qwen）
-
-```bash
-cd gateway
-pip install -r requirements.txt
-# 需先启动 Ollama 并拉取模型（qwen2.5:3b / qwen3:4b）
-uvicorn app:app --host 0.0.0.0 --port 8000
-```
-
-### 3. K230 视觉节点
-
-将 `k230_patrol.py` 烧录为 K230 的 `/sdcard/main.py`（CanMV），通过 USB CDC 向 P4 上报巡检 JPEG。
-
-## 配置密钥（重要）
-
-所有密钥集中在 `components/project_config/include/project_config.h`（**已加入 .gitignore，不会提交**）。
-
-```bash
-# 复制示例配置并填入你自己的密钥
-cp components/project_config/include/project_config.h.example \
-   components/project_config/include/project_config.h
-```
-
-需要填写：WiFi SSID/密码、豆包（火山引擎 Ark）API Key、Server酱 SendKey、局域网 IP 等。
-
-## 许可证
-
-本项目为竞赛作品，代码与文档仅用于赛事展示与学习交流。
+构建基线为 ESP-IDF 5.5.4、Python 3.11+、Node.js 22.13+、MaixPy v4。第三方组件及人脸模型来源见 [依赖说明](docs/THIRD_PARTY.md)。

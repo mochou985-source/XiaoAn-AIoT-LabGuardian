@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "face_recognizer.cpp"
+    SRCS "face_recognizer.cpp" "face_storage_guard.c"
     INCLUDE_DIRS "include"
     REQUIRES
         nvs_flash
@@ -7,7 +7,7 @@ idf_component_register(
         freertos
         log
         spiffs
-        k230_client
+        esp_partition
         ui_manager
         who_cam
         who_detect

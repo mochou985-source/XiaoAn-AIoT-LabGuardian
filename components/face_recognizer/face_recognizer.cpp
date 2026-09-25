@@ -1,16 +1,21 @@
 #include "face_recognizer.h"
+#include "face_storage_guard.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
+#include <sys/stat.h>
 
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_spiffs.h"
+#include "esp_partition.h"
 #include "esp_timer.h"
 #include "driver/ppa.h"
 #include "freertos/FreeRTOS.h"
@@ -44,6 +49,8 @@ constexpr int AUTO_RECOG_INTERVAL_MS = 3000;
 constexpr float SCORE_THR = 0.5f;   /* Match official test defaults */
 constexpr float NMS_THR = 0.5f;
 constexpr const char *NAME_MAP_PATH = "/spiffs/face_names.txt";
+constexpr const char *DB_PATH = "/spiffs/face.db";
+static std::atomic<esp_err_t> s_storage_error{ESP_ERR_INVALID_STATE};
 
 /* ── Card geometry (rotation-aware) ─────────────────────────────── */
 #if CFG_CAM_PREVIEW_ROTATE_90_CCW
@@ -69,7 +76,7 @@ static uint8_t                    *s_preview_buf   = nullptr;
 static size_t                      s_preview_buf_size = 0;
 static TaskHandle_t                s_preview_task  = nullptr;
 static TaskHandle_t                s_detect_task   = nullptr;
-static k230_result_cb_t            s_cb            = nullptr;
+static face_result_cb_t            s_cb            = nullptr;
 
 static uint16_t s_cam_w = 0;
 static uint16_t s_cam_h = 0;
@@ -98,7 +105,7 @@ static size_t ppa_align_size(size_t size)
 #endif
 
 /* ── Name map & pending commands ──────────────────────────────────── */
-enum pending_cmd_t { CMD_NONE = 0, CMD_VERIFY, CMD_REGISTER };
+enum pending_cmd_t { CMD_NONE = 0, CMD_VERIFY, CMD_REGISTER, CMD_DELETE };
 enum visual_state_t { VISUAL_IDLE = 0, VISUAL_NO_FACE, VISUAL_FACE_PENDING,
                       VISUAL_UNKNOWN, VISUAL_AUTHORIZED };
 
@@ -301,53 +308,144 @@ static bool cancel_pending_action(void)
  * SPIFFS & name map
  * ══════════════════════════════════════════════════════════════════ */
 
+static esp_err_t read_storage(void *partition, size_t offset, void *out, size_t length)
+{
+    return esp_partition_read(static_cast<const esp_partition_t *>(partition), offset, out, length);
+}
+
 static esp_err_t mount_spiffs(void)
 {
+    if (esp_spiffs_mounted("storage")) return ESP_OK;
     esp_vfs_spiffs_conf_t conf = {
         .base_path = "/spiffs",
         .partition_label = "storage",
         .max_files = 4,
-        .format_if_mount_failed = true,
+        .format_if_mount_failed = false,
     };
     esp_err_t ret = esp_vfs_spiffs_register(&conf);
-    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "SPIFFS mount failed: %s", esp_err_to_name(ret));
+    if (ret == ESP_ERR_INVALID_STATE && esp_spiffs_mounted("storage")) return ESP_OK;
+    if (ret != ESP_OK) {
+        /* Only the exact named data partition can be initialized, and only
+         * after reading its ENTIRE contents as erased. A damaged filesystem,
+         * old face DB, failed read or encrypted partition is never formatted. */
+        const esp_partition_t *partition = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "storage");
+        if (ret == ESP_FAIL && partition && !partition->encrypted && !partition->readonly &&
+            face_storage_check_blank(partition->size, read_storage,
+                                     const_cast<esp_partition_t *>(partition)) == ESP_OK) {
+            ESP_LOGW(TAG, "storage is completely erased (%u bytes); initializing new SPIFFS only",
+                     (unsigned)partition->size);
+            conf.format_if_mount_failed = true;
+            ret = esp_vfs_spiffs_register(&conf);
+        } else {
+            ESP_LOGW(TAG, "storage not confirmed blank; preserving all existing flash contents");
+        }
+        if (ret != ESP_OK)
+            ESP_LOGW(TAG, "Face storage unavailable (%s); camera/detection remain enabled",
+                     esp_err_to_name(ret));
     }
     return ret;
 }
 
-static void load_name_map(void)
+static bool load_name_map(void)
 {
     s_id_to_name.clear();
+    s_next_id = 1;
     FILE *f = fopen(NAME_MAP_PATH, "r");
-    if (!f) { s_next_id = 1; return; }
+    if (!f) return errno == ENOENT;
 
     char line[64];
     uint16_t max_id = 0, file_next_id = 0;
+    bool valid = true;
     while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "#next %hu", &file_next_id) == 1) continue;
-        uint16_t id = 0; char name[48] = "";
-        if (sscanf(line, "%hu %47[^\r\n]", &id, name) >= 2) {
-            s_id_to_name[id] = name;
-            max_id = std::max(max_id, id);
+        unsigned id = 0; char name[48] = "", extra = 0;
+        if (sscanf(line, "#next %u %c", &id, &extra) == 1 && id > 0 && id <= UINT16_MAX) {
+            file_next_id = (uint16_t)id; continue;
         }
+        if (!strchr(line, '\n') && !feof(f)) { valid = false; break; }
+        if (sscanf(line, "%u %47[^\r\n]", &id, name) != 2 || !id || id >= UINT16_MAX ||
+            !name[0] || s_id_to_name.count((uint16_t)id)) { valid = false; break; }
+        s_id_to_name[(uint16_t)id] = name;
+        max_id = std::max(max_id, (uint16_t)id);
     }
-    fclose(f);
+    if (ferror(f)) valid = false;
+    if (fclose(f) != 0) valid = false;
+    if (!valid) { s_id_to_name.clear(); return false; }
     s_next_id = std::max<uint16_t>(file_next_id, max_id + 1);
     if (s_next_id == 0) s_next_id = 1;
     ESP_LOGI(TAG, "Loaded name map: %u users, next_id=%u",
              (unsigned)s_id_to_name.size(), (unsigned)s_next_id);
+    return true;
 }
 
-static void save_name_map(void)
+/* Validate files before the ESP-DL constructor, whose database load errors
+ * are not exposed by its API. Existing malformed files are only read, never
+ * truncated/recreated. A missing DB may be created only with no saved names. */
+static esp_err_t prepare_feature_database(int feature_length)
+{
+    if (feature_length <= 0 || feature_length > UINT16_MAX) return ESP_ERR_INVALID_SIZE;
+    struct stat info = {};
+    if (stat(DB_PATH, &info) != 0) {
+        if (errno != ENOENT || !s_id_to_name.empty() || s_next_id != 1) return ESP_FAIL;
+        FILE *created = fopen(DB_PATH, "wb");
+        if (!created) return ESP_FAIL;
+        dl::recognition::database_meta empty = {0, 0, (uint16_t)feature_length};
+        bool ok = fwrite(&empty, sizeof(empty), 1, created) == 1;
+        if (fflush(created) != 0 || ferror(created)) ok = false;
+        if (fclose(created) != 0) ok = false;
+        return ok ? ESP_OK : ESP_FAIL;
+    }
+    FILE *file = fopen(DB_PATH, "rb");
+    if (!file) return ESP_FAIL;
+    dl::recognition::database_meta meta = {};
+    bool ok = fread(&meta, sizeof(meta), 1, file) == 1;
+    uint64_t record_bytes = sizeof(uint16_t) + sizeof(float) * (uint64_t)feature_length;
+    uint64_t expected_bytes = sizeof(meta) + meta.num_feats_total * record_bytes;
+    ok = ok && meta.feat_len == feature_length && meta.num_feats_valid <= meta.num_feats_total &&
+         meta.num_feats_total < UINT16_MAX && (uint64_t)info.st_size == expected_bytes &&
+         meta.num_feats_valid == s_id_to_name.size() && s_next_id == meta.num_feats_total + 1;
+    unsigned valid = 0;
+    for (unsigned row = 1; ok && row <= meta.num_feats_total; ++row) {
+        uint16_t id = 0;
+        ok = fread(&id, sizeof(id), 1, file) == 1;
+        if (id) {
+            ok = ok && id == row && s_id_to_name.count(id) == 1;
+            valid++;
+        } else if (s_id_to_name.count((uint16_t)row)) ok = false;
+        if (ok && fseek(file, (long)(record_bytes - sizeof(id)), SEEK_CUR) != 0) ok = false;
+    }
+    if (ferror(file) || valid != meta.num_feats_valid) ok = false;
+    if (fclose(file) != 0) ok = false;
+    return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+static bool save_name_map(void)
 {
     /* Caller owns s_face_db_mutex once the runtime is initialized. */
-    FILE *f = fopen(NAME_MAP_PATH, "w");
-    if (!f) return;
-    fprintf(f, "#next %u\n", (unsigned)s_next_id);
+    constexpr const char *temporary = "/spiffs/face_names.tmp";
+    constexpr const char *backup = "/spiffs/face_names.bak";
+    FILE *f = fopen(temporary, "w");
+    if (!f) return false;
+    bool ok = fprintf(f, "#next %u\n", (unsigned)s_next_id) >= 0;
     for (const auto &kv : s_id_to_name)
-        fprintf(f, "%u %s\n", kv.first, kv.second.c_str());
-    fclose(f);
+        if (fprintf(f, "%u %s\n", kv.first, kv.second.c_str()) < 0) ok = false;
+    if (fflush(f) != 0 || ferror(f)) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) return false;
+    struct stat previous = {};
+    bool have_previous = stat(NAME_MAP_PATH, &previous) == 0;
+    if (!have_previous && errno != ENOENT) return false;
+    if (have_previous) {
+        /* SPIFFS rename does not replace an existing destination. Preserve
+         * the current committed map before publishing the fully written one. */
+        if (remove(backup) != 0 && errno != ENOENT) return false;
+        if (rename(NAME_MAP_PATH, backup) != 0) return false;
+    }
+    if (rename(temporary, NAME_MAP_PATH) != 0) {
+        if (have_previous) (void)rename(backup, NAME_MAP_PATH);
+        return false;
+    }
+    return true;
 }
 
 static void build_user_list(char *out, size_t out_len, int *out_count)
@@ -417,7 +515,7 @@ static int face_db_count(void)
     return count;
 }
 
-static void notify(k230_result_type_t type, const char *name, float confidence)
+static void notify(face_result_type_t type, const char *name, float confidence)
 {
     if (!s_cb) return;
     char users[512] = ""; int count = 0;
@@ -428,6 +526,41 @@ static void notify(k230_result_type_t type, const char *name, float confidence)
 static void set_status_text(const char *text)
 {
     ui_manager_show_face_toast(text ? text : "");
+}
+
+static esp_err_t storage_unavailable(void)
+{
+    set_status_text("人脸存储不可用，画面检测可用");
+    notify(FACE_STORAGE_UNAVAILABLE, "", 0.0f);
+    return ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t enroll_and_save(const dl::image::img_t &img,
+                                const std::list<dl::detect::result_t> &faces,
+                                const char *name)
+{
+    if (!s_recognizer || !face_recognizer_storage_ready()) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_face_db_mutex, portMAX_DELAY);
+    esp_err_t ret = s_next_id < UINT16_MAX ? s_recognizer->enroll(img, faces) : ESP_ERR_INVALID_SIZE;
+    if (ret == ESP_OK) {
+        s_id_to_name[s_next_id++] = name;
+        if (!save_name_map()) ret = ESP_FAIL;
+    }
+    /* ESP-DL mutates its in-memory feature list before persisting. A failed
+     * write disables later identity operations rather than claiming success. */
+    if (ret != ESP_OK) s_storage_error.store(ret, std::memory_order_release);
+    xSemaphoreGive(s_face_db_mutex);
+    return ret;
+}
+
+bool face_recognizer_storage_ready(void)
+{
+    return s_storage_error.load(std::memory_order_acquire) == ESP_OK;
+}
+
+esp_err_t face_recognizer_storage_error(void)
+{
+    return s_storage_error.load(std::memory_order_acquire);
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -616,7 +749,7 @@ static void face_preview_task(void *arg)
     while (true) {
         /* Face preview belongs exclusively to the face page.  Keeping the
          * scaler/LVGL upload active after leaving that page wastes PSRAM
-         * bandwidth and used to contend with K230 USB evidence reception. */
+         * bandwidth and used to contend with MaixCAM Pro USB evidence reception. */
         if (!ui_manager_is_face_popup_visible()) {
             vTaskDelay(pdMS_TO_TICKS(250));
             continue;
@@ -687,7 +820,7 @@ static void face_rotated_detect_task(void *arg)
         const bool active_face_ui = ui_manager_is_face_popup_visible() || command_is_active();
         if (!active_face_ui) {
             /* No background identity scanning: face detection is an explicit
-             * P4 face-page function, not part of K230 patrol. */
+             * P4 face-page function, independent of MaixCAM Pro patrol. */
             vTaskDelay(pdMS_TO_TICKS(500));
             stats_start_us = 0;
             continue;
@@ -774,24 +907,19 @@ static void face_rotated_detect_task(void *arg)
             if (s_visual_state != VISUAL_NO_FACE) {
                 s_visual_state = VISUAL_NO_FACE;
                 set_status_text("未检测到人脸");
-                notify(K230_NO_FACE, "", 0.0f);
+                notify(FACE_NO_FACE, "", 0.0f);
             }
         } else if (register_claimed) {
             update_box(best, s_detect_w, s_detect_h, UI_FACE_BOX_PENDING);
-            esp_err_t enroll_ret = s_recognizer->enroll(img, det_res);
+            esp_err_t enroll_ret = enroll_and_save(img, det_res, command.register_name);
             const bool register_completion_owned = begin_command_completion(command);
             if (!register_completion_owned) {
                 ESP_LOGE(TAG, "Stale REGISTER generation %lu after enroll",
                          (unsigned long)command.generation);
             } else if (enroll_ret == ESP_OK) {
-                xSemaphoreTake(s_face_db_mutex, portMAX_DELAY);
-                uint16_t new_id = s_next_id++;
-                s_id_to_name[new_id] = command.register_name;
-                save_name_map();
-                xSemaphoreGive(s_face_db_mutex);
                 s_visual_state = VISUAL_AUTHORIZED; set_status_text(command.register_name);
-                notify(K230_REGISTERED, command.register_name, 0.0f);
-            } else { set_status_text("注册失败"); }
+                notify(FACE_REGISTERED, command.register_name, 0.0f);
+            } else { storage_unavailable(); }
             if (register_completion_owned) finish_command_completion(command);
         } else if (verify_claimed ||
                    (AUTO_RECOG_ENABLED && face_db_has_users() &&
@@ -823,7 +951,7 @@ static void face_rotated_detect_task(void *arg)
                  * otherwise the one-shot door window would remain armed. */
                 if (manual_verify || s_visual_state != VISUAL_UNKNOWN) {
                     s_visual_state = VISUAL_UNKNOWN; set_status_text("陌生人");
-                    notify(K230_UNKNOWN, "", 0.0f);
+                    notify(FACE_UNKNOWN, "", 0.0f);
                 }
             } else {
                 char name[48];
@@ -831,7 +959,7 @@ static void face_rotated_detect_task(void *arg)
                     update_box(best, s_detect_w, s_detect_h, UI_FACE_BOX_AUTHORIZED);
                     s_visual_state = VISUAL_AUTHORIZED;
                     set_status_text(name);
-                    notify(K230_AUTHORIZED, name, rec[0].similarity);
+                    notify(FACE_AUTHORIZED, name, rec[0].similarity);
                     ESP_LOGI(TAG, "Match: %s sim=%.2f", name, (double)rec[0].similarity);
                 } else {
                     /* A feature without a matching name-map entry is never an
@@ -839,7 +967,7 @@ static void face_rotated_detect_task(void *arg)
                     update_box(best, s_detect_w, s_detect_h, UI_FACE_BOX_REJECTED);
                     s_visual_state = VISUAL_UNKNOWN;
                     set_status_text("陌生人");
-                    notify(K230_UNKNOWN, "", 0.0f);
+                    notify(FACE_UNKNOWN, "", 0.0f);
                     ESP_LOGW(TAG, "Recognition id %u missing from name map",
                              (unsigned)rec[0].id);
                 }
@@ -855,7 +983,7 @@ static void face_rotated_detect_task(void *arg)
             update_box(best, s_detect_w, s_detect_h, state);
             if (s_visual_state == VISUAL_IDLE || s_visual_state == VISUAL_NO_FACE) {
                 s_visual_state = VISUAL_FACE_PENDING;
-                set_status_text("检测到人脸，请点按验证");
+                set_status_text(face_recognizer_storage_ready() ? "检测到人脸，请点按验证" : "检测到人脸，存储不可用");
             }
         }
 
@@ -889,25 +1017,20 @@ static void on_detect_result(const who::detect::WhoDetect::result_t &result)
         if (s_visual_state != VISUAL_NO_FACE) {
             s_visual_state = VISUAL_NO_FACE;
             set_status_text("未检测到人脸");
-            notify(K230_NO_FACE, "", 0.0f);
+            notify(FACE_NO_FACE, "", 0.0f);
         }
     } else if (register_claimed) {
         update_box(best, s_cam_w, s_cam_h, UI_FACE_BOX_PENDING);
-        esp_err_t ret = s_recognizer->enroll(result.img, det_res);
+        esp_err_t ret = enroll_and_save(result.img, det_res, command.register_name);
         const bool completion_owned = begin_command_completion(command);
         if (completion_owned && ret == ESP_OK) {
-            xSemaphoreTake(s_face_db_mutex, portMAX_DELAY);
-            uint16_t new_id = s_next_id++;
-            s_id_to_name[new_id] = command.register_name;
-            save_name_map();
-            xSemaphoreGive(s_face_db_mutex);
             s_visual_state = VISUAL_AUTHORIZED;
             set_status_text(command.register_name);
-            notify(K230_REGISTERED, command.register_name, 0.0f);
-            ESP_LOGI(TAG, "Enroll OK: '%s' -> id=%u", command.register_name, new_id);
+            notify(FACE_REGISTERED, command.register_name, 0.0f);
+            ESP_LOGI(TAG, "Enroll and name persistence completed");
         } else if (completion_owned) {
             ESP_LOGW(TAG, "Enroll failed");
-            set_status_text("注册失败");
+            storage_unavailable();
         }
         if (completion_owned) finish_command_completion(command);
     } else {
@@ -919,7 +1042,7 @@ static void on_detect_result(const who::detect::WhoDetect::result_t &result)
         update_box(best, s_cam_w, s_cam_h, state);
         if (s_visual_state == VISUAL_IDLE || s_visual_state == VISUAL_NO_FACE) {
             s_visual_state = VISUAL_FACE_PENDING;
-            set_status_text("检测到人脸，请点按验证");
+            set_status_text(face_recognizer_storage_ready() ? "检测到人脸，请点按验证" : "检测到人脸，存储不可用");
         }
     }
 }
@@ -945,10 +1068,10 @@ static void on_recognition_result(const std::string &result_str)
         char name[48];
         if (copy_name_by_rank(id, name, sizeof(name))) {
             set_status_text(name);
-            notify(K230_AUTHORIZED, name, sim);
+            notify(FACE_AUTHORIZED, name, sim);
         } else {
             set_status_text("陌生人");
-            notify(K230_UNKNOWN, "", 0.0f);
+            notify(FACE_UNKNOWN, "", 0.0f);
         }
     }
     finish_command_completion(command);
@@ -966,16 +1089,14 @@ static void on_recog_detect_result(const who::detect::WhoDetect::result_t &resul
 
 esp_err_t face_recognizer_init(void)
 {
-    ESP_ERROR_CHECK(mount_spiffs());
+    if (s_detect_model) return ESP_OK;
+    esp_err_t storage_ret = mount_spiffs();
     if (!s_face_db_mutex) s_face_db_mutex = xSemaphoreCreateMutex();
     if (!s_face_db_mutex) {
         ESP_LOGE(TAG, "Face database mutex allocation failed");
         return ESP_ERR_NO_MEM;
     }
-    load_name_map();
-
-    char db_path[64];
-    snprintf(db_path, sizeof(db_path), "/spiffs/face.db");
+    if (storage_ret == ESP_OK && !load_name_map()) storage_ret = ESP_FAIL;
 
     /* Detection model */
     s_detect_model = new HumanFaceDetect(
@@ -985,37 +1106,34 @@ esp_err_t face_recognizer_init(void)
     s_detect_model->set_nms_thr(NMS_THR, 0);
     s_detect_model->set_nms_thr(NMS_THR, 1);
 
-    /* Recognition model */
-    s_recognizer = new HumanFaceRecognizer(db_path);
-    ESP_LOGI(TAG, "Ready - %u users enrolled", (unsigned)face_db_count());
-
-    /* Pre-load recognition model (same as official test) */
-    {
-        constexpr int DUMMY_SZ = 64;
-        uint8_t *dummy = static_cast<uint8_t *>(malloc(DUMMY_SZ * DUMMY_SZ * 2));
-        if (dummy) {
-            memset(dummy, 0x80, DUMMY_SZ * DUMMY_SZ * 2);
-            who::cam::cam_fb_t fb = {};
-            fb.buf = dummy; fb.width = DUMMY_SZ; fb.height = DUMMY_SZ;
-            fb.len = DUMMY_SZ * DUMMY_SZ * 2;
-            fb.format = who::cam::cam_fb_fmt_t::CAM_FB_FMT_RGB565;
-            dl::image::img_t img = static_cast<dl::image::img_t>(fb);
-            dl::detect::result_t fake_face;
-            fake_face.box = {16, 16, 48, 48}; fake_face.score = 0.9f;
-            fake_face.keypoint = {24,28, 40,28, 32,36, 24,42, 40,42};
-            std::list<dl::detect::result_t> det_list = {fake_face};
-            ESP_LOGI(TAG, "Pre-loading recognizer model...");
-            s_recognizer->recognize(img, det_list);
-            ESP_LOGI(TAG, "Recognizer model pre-loaded");
-            free(dummy);
+    /* The detector/preview need no identity database. Do not construct the
+     * file-backed recognizer when storage is unavailable. */
+    if (storage_ret == ESP_OK) {
+        s_recognizer = new HumanFaceRecognizer(DB_PATH);
+        int feat_len = s_recognizer->get_feat_model()->get_feat_len();
+        storage_ret = prepare_feature_database(feat_len);
+        if (storage_ret == ESP_OK && s_recognizer->get_num_feats() != (int)s_id_to_name.size())
+            storage_ret = ESP_FAIL;
+        if (storage_ret != ESP_OK) {
+            ESP_LOGW(TAG, "Identity files unavailable/inconsistent; preserved for recovery");
+            delete s_recognizer;
+            s_recognizer = nullptr;
         }
     }
-    set_status_text(face_db_has_users() ? "人脸识别就绪" : "暂无注册人脸");
+    s_storage_error.store(storage_ret, std::memory_order_release);
+    if (storage_ret == ESP_OK) {
+        ESP_LOGI(TAG, "Identity storage ready - %u users enrolled", (unsigned)face_db_count());
+        set_status_text(face_db_has_users() ? "人脸识别就绪" : "暂无注册人脸");
+    } else {
+        ESP_LOGW(TAG, "Detection-only mode: camera/PPA enabled; identity commands disabled");
+        storage_unavailable();
+    }
     return ESP_OK;
 }
 
 esp_err_t face_recognizer_start_runtime(void)
 {
+    if (!s_detect_model) return ESP_ERR_INVALID_STATE;
     if (s_preview_task) return ESP_OK;
     /* A previous partial startup may already own /dev/video0.  Never call the
      * ESP-WHO camera constructor again in that state: its internal
@@ -1124,10 +1242,12 @@ esp_err_t face_recognizer_start_runtime(void)
 
     /* ── 5. WhoRecognitionCore (handles enroll/recognize/delete) ── */
 #if !CFG_CAM_PREVIEW_ROTATE_90_CCW
-    s_recog = new who::recognition::WhoRecognitionCore("Recognition", s_detect);
-    s_recog->set_recognizer(s_recognizer);
-    s_recog->set_recognition_result_cb(on_recognition_result);
-    s_recog->set_detect_result_cb(on_recog_detect_result);
+    if (s_recognizer) {
+        s_recog = new who::recognition::WhoRecognitionCore("Recognition", s_detect);
+        s_recog->set_recognizer(s_recognizer);
+        s_recog->set_recognition_result_cb(on_recognition_result);
+        s_recog->set_detect_result_cb(on_recog_detect_result);
+    }
 #endif
 
 #if !CFG_CAM_PREVIEW_ROTATE_90_CCW
@@ -1156,7 +1276,7 @@ esp_err_t face_recognizer_start_runtime(void)
     }
 #else
     s_detect->run(4096, 2, 1);
-    s_recog->run(4096, 2, 1);
+    if (s_recog) s_recog->run(4096, 2, 1);
 #endif
 
     /* Preview owns each V4L2 frame through PPA on Core0. Detection only reads
@@ -1185,7 +1305,7 @@ esp_err_t face_recognizer_start_runtime(void)
  * Public API
  * ══════════════════════════════════════════════════════════════════ */
 
-void face_recognizer_set_callback(k230_result_cb_t cb) { s_cb = cb; }
+void face_recognizer_set_callback(face_result_cb_t cb) { s_cb = cb; }
 void face_recognizer_feed_frame(const uint8_t *rgb565, uint32_t width, uint32_t height)
 {
     (void)rgb565; (void)width; (void)height;
@@ -1193,13 +1313,14 @@ void face_recognizer_feed_frame(const uint8_t *rgb565, uint32_t width, uint32_t 
 
 esp_err_t face_recognizer_verify(void)
 {
+    if (!face_recognizer_storage_ready() || !s_recognizer) return storage_unavailable();
     if (command_is_active()) {
         set_status_text("正在处理上一项操作，请稍候");
         return ESP_ERR_INVALID_STATE;
     }
     if (!face_db_has_users()) {
         set_status_text("暂无注册人脸");
-        notify(K230_NO_DATABASE, "", 0.0f);
+        notify(FACE_NO_DATABASE, "", 0.0f);
         return ESP_ERR_NOT_FOUND;
     }
     if (!arm_pending_command(CMD_VERIFY, nullptr, nullptr)) {
@@ -1220,6 +1341,7 @@ esp_err_t face_recognizer_verify(void)
 esp_err_t face_recognizer_register(const char *name)
 {
     if (!name || !name[0]) return ESP_ERR_INVALID_ARG;
+    if (!face_recognizer_storage_ready() || !s_recognizer) return storage_unavailable();
     if (command_is_active()) {
         set_status_text("正在处理上一项操作，请稍候");
         return ESP_ERR_INVALID_STATE;
@@ -1241,44 +1363,53 @@ esp_err_t face_recognizer_register(const char *name)
 
 esp_err_t face_recognizer_list(void)
 {
+    if (!face_recognizer_storage_ready() || !s_recognizer) return storage_unavailable();
     if (command_is_active()) return ESP_ERR_INVALID_STATE;
-    notify(K230_USER_LIST, "", 0.0f);
+    notify(FACE_USER_LIST, "", 0.0f);
     return ESP_OK;
 }
 
 esp_err_t face_recognizer_delete(const char *name)
 {
+    if (!name || !name[0]) return ESP_ERR_INVALID_ARG;
+    if (!face_recognizer_storage_ready() || !s_recognizer) return storage_unavailable();
     if (command_is_active()) {
         set_status_text("正在处理上一项操作，请稍候");
         return ESP_ERR_INVALID_STATE;
     }
     int id = find_id_by_name(name);
     if (id < 0) {
-        notify(K230_DELETE_FAIL, name ? name : "", 0.0f);
-        return ESP_OK;
+        notify(FACE_DELETE_FAIL, name ? name : "", 0.0f);
+        return ESP_ERR_NOT_FOUND;
     }
-    if (s_recog) {
-        xEventGroupSetBits(s_recog->get_event_group(),
-                           who::recognition::WhoRecognitionCore::DELETE);
-    }
-    /* The actual deletion happens in WhoRecognitionCore's task loop */
+    claimed_command_t command = {};
+    if (!arm_pending_command(CMD_DELETE, nullptr, nullptr) ||
+        !claim_pending_command(CMD_DELETE, &command)) return ESP_ERR_INVALID_STATE;
+    /* One deletion only: the previous code also signalled DELETE to a
+     * second consumer, which could delete another feature in nonrotated mode. */
+    xSemaphoreTake(s_face_db_mutex, portMAX_DELAY);
     esp_err_t ret = s_recognizer->delete_feat((uint16_t)id);
     if (ret == ESP_OK) {
-        xSemaphoreTake(s_face_db_mutex, portMAX_DELAY);
         s_id_to_name.erase((uint16_t)id);
-        save_name_map();
-        xSemaphoreGive(s_face_db_mutex);
-        set_status_text("人脸已删除");
-        notify(K230_DELETED, name, 0.0f);
-    } else {
-        notify(K230_DELETE_FAIL, name ? name : "", 0.0f);
+        if (!save_name_map()) ret = ESP_FAIL;
     }
-    return ESP_OK;
+    if (ret != ESP_OK) s_storage_error.store(ret, std::memory_order_release);
+    xSemaphoreGive(s_face_db_mutex);
+    if (!begin_command_completion(command)) return ESP_ERR_INVALID_STATE;
+    if (ret == ESP_OK) {
+        set_status_text("人脸已删除");
+        notify(FACE_DELETED, name, 0.0f);
+    } else {
+        notify(FACE_DELETE_FAIL, name ? name : "", 0.0f);
+        storage_unavailable();
+    }
+    finish_command_completion(command);
+    return ret;
 }
 
 int face_recognizer_get_count(void)
 {
-    return face_db_count();
+    return face_recognizer_storage_ready() ? face_db_count() : 0;
 }
 
 void face_recognizer_cancel_pending(void)

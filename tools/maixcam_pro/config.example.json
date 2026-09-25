@@ -1,0 +1,18 @@
+{
+  "node_id": "lab-maix-01",
+  "wifi_interface": "wlan0",
+  "wifi_ip": "",
+  "wifi_video_port": 41043,
+  "capture_fps": 3,
+  "camera_width": 320,
+  "camera_height": 240,
+  "jpeg_quality": 70,
+  "display": false,
+  "wifi_uplink": {
+    "enabled": false,
+    "interface": "wlan0",
+    "gateway_url": "http://YOUR_GATEWAY_IP:8000",
+    "source_id": "",
+    "upload_key": ""
+  }
+}

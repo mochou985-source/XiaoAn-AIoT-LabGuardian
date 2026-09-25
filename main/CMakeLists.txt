@@ -5,25 +5,23 @@ idf_component_register(
         nvs_flash
         esp_event
         esp_timer
+        esp_wifi
+        esp_hosted
+        esp_netif
         freertos
         log
         project_config
-        sensor_manager
-        actuator_manager
         ui_manager
-        vision_manager
-        comm_manager
-        decision_engine
-        llm_client
-        push_client
         audio_manager
-        synth6988
-        slave_ota
-        asr_client
-        k230_client
-        face_recognizer
-        safety_engine
+        voice_session
+        wake_reply
+        guardian_monitor
+        vision_review
         uart_sensor
         cam_web
-        storage_manager
+        llm_client
+        face_recognizer
+        esp_new_jpeg
+        json
+        slave_ota
 )

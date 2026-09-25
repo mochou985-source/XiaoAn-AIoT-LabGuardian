@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen
 
 from docx import Document
 from docx.shared import Pt
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request as HTTPRequest
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,14 +35,15 @@ from pydantic import BaseModel, Field
 from zeroconf import ServiceInfo
 from zeroconf.asyncio import AsyncZeroconf
 
-ROOT = Path(os.environ.get("LABGUARDIAN_DATA_DIR", r"E:\Data\LabGuardianGateway\data"))
-KB_ROOT = Path(os.environ.get("LABGUARDIAN_KNOWLEDGE_DIR", r"E:\Data\LabGuardianGateway\knowledge"))
-REPORT_ROOT = Path(os.environ.get("LABGUARDIAN_REPORT_DIR", r"E:\Data\LabGuardianGateway\reports"))
-WEB_ROOT = Path(os.environ.get("LABGUARDIAN_WEB_DIR", r"E:\Data\LabGuardianGateway\gateway\web"))
+ROOT = Path(os.environ.get("LABGUARDIAN_DATA_DIR", str(Path(__file__).resolve().parent.parent / ".local/gateway/data")))
+KB_ROOT = Path(os.environ.get("LABGUARDIAN_KNOWLEDGE_DIR", str(Path(__file__).resolve().parent.parent / "sdcard_pack/LG/KB")))
+REPORT_ROOT = Path(os.environ.get("LABGUARDIAN_REPORT_DIR", str(Path(__file__).resolve().parent.parent / ".local/gateway/reports")))
+WEB_ROOT = Path(os.environ.get("LABGUARDIAN_WEB_DIR", str(Path(__file__).resolve().parent.parent / "web_console/dist")))
 DB_PATH = ROOT / "labguardian_gateway.sqlite3"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:4b")
 GATEWAY_HOSTNAME = os.environ.get("LABGUARDIAN_GATEWAY_HOSTNAME", "labguardian-gateway.local.")
+GATEWAY_PORT = int(os.environ.get("LABGUARDIAN_GATEWAY_PORT", "8000"))
 _zeroconf: AsyncZeroconf | None = None
 _service_info: ServiceInfo | None = None
 
@@ -123,6 +124,8 @@ def local_lan_ip() -> str:
 async def startup() -> None:
     global _zeroconf, _service_info
     init_db()
+    await safety_service.start()
+    await vision_service.start()
     try:
         lan_ip = local_lan_ip()
         _zeroconf = AsyncZeroconf()
@@ -130,7 +133,7 @@ async def startup() -> None:
             "_labguardian._tcp.local.",
             "LabGuardian Gateway._labguardian._tcp.local.",
             addresses=[socket.inet_aton(lan_ip)],
-            port=8000,
+            port=GATEWAY_PORT,
             properties={"health": "/health", "api": "/api/v1"},
             server=GATEWAY_HOSTNAME,
         )
@@ -146,6 +149,8 @@ async def startup() -> None:
 @app.on_event("shutdown")
 async def shutdown() -> None:
     global _zeroconf, _service_info
+    await vision_service.stop()
+    await safety_service.stop()
     if _zeroconf and _service_info:
         await _zeroconf.async_unregister_service(_service_info)
     if _zeroconf:
@@ -211,6 +216,25 @@ def require_teacher(authorization: str | None) -> sqlite3.Row:
     return row
 
 
+# Import as a script (uvicorn app:app) or as the gateway package in tests.
+try:
+    from .safety_api import SafetyService
+except ImportError:
+    from safety_api import SafetyService
+safety_service = SafetyService(db, require_teacher)
+app.include_router(safety_service.router)
+
+try:
+    from .video_api import create_video_router
+    from .vision_api import VisionService
+except ImportError:
+    from video_api import create_video_router
+    from vision_api import VisionService
+video_router = create_video_router(require_teacher, DB_PATH)
+app.include_router(video_router)
+vision_service = VisionService(video_router.video_store)
+app.include_router(vision_service.router)
+
 def load_cards() -> list[dict[str, Any]]:
     cards: list[dict[str, Any]] = []
     # Users may copy the P4 SD knowledge pack directly into KB_ROOT.  Each file
@@ -252,6 +276,12 @@ def retrieve(query: str, limit: int = 3) -> list[dict[str, Any]]:
             ranked.append((score, card))
     return [card for _, card in sorted(ranked, key=lambda item: item[0], reverse=True)[:limit]]
 
+
+try:
+    from .voice_api import create_voice_router
+except ImportError:
+    from voice_api import create_voice_router
+app.include_router(create_voice_router(retrieve))
 
 class AgentRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
@@ -302,7 +332,7 @@ def health() -> dict[str, Any]:
         "services": {"knowledge": True, "agent": True, "reports": True, "auth": True, "node_fleet": True},
         "data_root": str(ROOT),
         "knowledge_cards": len(load_cards()),
-        "lan_endpoint": f"http://{GATEWAY_HOSTNAME.rstrip('.')}:8000",
+        "lan_endpoint": f"http://{GATEWAY_HOSTNAME.rstrip('.')}:{GATEWAY_PORT}",
     }
 
 
@@ -374,8 +404,15 @@ def list_accounts(node_id: str = Query(default="", max_length=96)) -> dict[str, 
 
 
 @app.post("/api/v1/accounts")
-def create_account(request: AccountCreateRequest) -> dict[str, Any]:
+def create_account(request: AccountCreateRequest, http_request: HTTPRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     role = "teacher" if request.role == "teacher" else "student"
+    if role == "teacher":
+        with closing(db()) as connection:
+            has_teacher = connection.execute("SELECT 1 FROM accounts WHERE role='teacher' LIMIT 1").fetchone()
+        if has_teacher:
+            require_teacher(authorization)
+        elif not http_request.client or http_request.client.host not in ("127.0.0.1", "::1"):
+            raise HTTPException(403, "首次教师账号请在网关本机初始化；不允许远程自授管理员权限")
     name = safe_text(request.name, 80)
     account = safe_text(request.account, 48)
     node_id = "FLEET" if role == "teacher" else safe_text(request.node_id, 96)

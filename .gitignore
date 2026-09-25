@@ -81,8 +81,8 @@ Desktop.ini
 components/project_config/include/project_config.h
 
 # â”€â”€ ç¬¬ä¸‰æ–¹ vendored åº“ï¼ˆä½“ç§¯å¤§ï¼Œä»ä¸Šæ¸¸è·å–ï¼‰â”€â”€
-components/esp-dl/
-components/esp-who/
+
+
 
 # â”€â”€ Web å‰ç«¯ä¾èµ–ä¸æ„å»ºäº§ç‰© â”€â”€
 node_modules/
@@ -118,5 +118,27 @@ artifacts/
 c6_fw.bin
 
 
-# ±ÈÈüÎÄµµ£¨º¬ÍÅ¶Ó/¸öÈËĞÅÏ¢£¬²»ÉÏ´«£©
 doc_work/
+
+# Local prototype runtime data
+.local/
+gateway/.venv/
+tools/maixcam_pro/config.json
+
+
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite*
+*.tsbuildinfo
+vision.config.json
+!components/esp-dl/**/lib*.a
+!components/esp_h264/**/lib*.a
+
+build_*/
+
+
+# Local-path lock is regenerated; remote versions are pinned in main manifest.
+/dependencies.lock

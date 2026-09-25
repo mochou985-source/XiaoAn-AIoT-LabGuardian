@@ -26,15 +26,23 @@ import {
   createGatewayAccount, listGatewayAccounts,
   loginGatewayAccount, setGatewayAccountEnabled, getGatewayAuthStatus,
 } from './gatewayAccounts';
+import SafetyDashboard from './SafetyDashboard';
+import MaixLiveVideo from './MaixLiveVideo';
+import { readAssistantStream } from './assistantStream';
+import { safetyVerdict, canSendPhysicalCommand, qualityLabel } from './safetyModel';
+function hasFreshVision(status) {
+  const v=status?.vision;
+  return status?.state==='live' && !status.stale && v?.ready===true && Number.isFinite(v.age_ms) && v.age_ms>=0 && v.age_ms<30000;
+}
 import './styles.css';
 
 const navItems = [
-  { id: 'overview', label: '总览', icon: HouseLine },
-  { id: 'experiments', label: '实验中心', icon: Flask },
+  { id: 'overview', label: '安全总览', icon: ShieldCheck },
+  { id: 'safety', label: '监测与处置', icon: Activity },
+  { id: 'records', label: '事件与报告', icon: Notebook },
+  { id: 'experiments', label: '实验指导', icon: Flask },
   { id: 'research', label: '小安 AI', icon: Robot },
-  { id: 'safety', label: '安全与证据', icon: ShieldCheck },
-  { id: 'records', label: '记录与报告', icon: Notebook },
-  { id: 'system', label: '系统连接', icon: Cpu },
+  { id: 'system', label: '设备与权限', icon: Cpu },
 ];
 
 const APP_STATE_KEY = 'labguardian.web.state.v4';
@@ -207,7 +215,7 @@ function App() {
   const [activeView, setActiveView] = useState('overview');
   const [experimentTab, setExperimentTab] = useState('active');
   const [safetyTab, setSafetyTab] = useState('现场状态');
-  const [recordTab, setRecordTab] = useState('实验记录');
+  const [recordTab, setRecordTab] = useState('安全日报');
   const [systemTab, setSystemTab] = useState('设备状态');
   const [user, setUser] = useState(restoredAppState.user);
   const [session, setSession] = useState(restoredAppState.session);
@@ -238,6 +246,8 @@ function App() {
   const [authClock, setAuthClock] = useState(() => Date.now());
   const [assistantContextState, setAssistantContextState] = useState('未同步');
   const seenFaceEventRef = useRef('');
+  const assistantAbortRef = useRef(null);
+  useEffect(() => () => assistantAbortRef.current?.abort(), [session?.id, session?.currentStep, user.account]);
   const instrument = useMemo(() => instrumentProvider.getInstrumentInfo(), []);
   const gatewayAccountUrl = privateGateway.url
     || (window.location.port === '8000' ? window.location.origin : LAN_GATEWAY_URL);
@@ -576,7 +586,7 @@ function App() {
 
   const confirmAction = async () => {
     if (!actionRequest) return;
-    if (role === 'guest' || !live) {
+    if (!canSendPhysicalCommand(p4Status, teacherVerified)) {
       setNotice('现场控制已锁定：请使用当前节点的教师账号验证 PIN，并确认 P4 在线', 'info');
       setActionRequest(null);
       return;
@@ -639,7 +649,7 @@ function App() {
     setNotice(enabled ? '账号已启用' : '账号已停用');
   };
 
-  const probePrivateGateway = async (url) => {
+  const probePrivateGateway = async (url, quiet = false) => {
     if (!url.trim()) {
       setPrivateGateway((state) => ({ ...state, url: '', status: 'not_configured', latency: null }));
       return;
@@ -659,11 +669,11 @@ function App() {
         model: payload.model || privateGateway.model, services: payload.services,
         localModel: payload.local_model || null,
       });
-      setNotice('局域网智能体网关连接成功');
+      if (!quiet) setNotice('局域网智能体网关连接成功');
       return true;
     } catch (error) {
       setPrivateGateway((state) => ({ ...state, url: base, status: 'offline', latency: null, error: error.name === 'AbortError' ? '连接超时，请检查地址和局域网' : error.message }));
-      setNotice('未连接到私有化网关，P4 本地功能仍可运行', 'info');
+      if (!quiet) setNotice('未连接到私有化网关，P4 本地功能仍可运行', 'info');
       return false;
     } finally { window.clearTimeout(timeout); }
   };
@@ -672,8 +682,8 @@ function App() {
     if (privateGateway.status === 'online') return undefined;
     const target = privateGateway.url || LAN_GATEWAY_URL;
     const autoProbe = async () => {
-      const ok = await probePrivateGateway(target);
-      if (!ok && target === LAN_GATEWAY_URL) await probePrivateGateway(LAN_GATEWAY_IPV4_FALLBACK);
+      const ok = await probePrivateGateway(target, true);
+      if (!ok && target === LAN_GATEWAY_URL) await probePrivateGateway(LAN_GATEWAY_IPV4_FALLBACK, true);
     };
     const first = window.setTimeout(autoProbe, privateGateway.status === 'not_configured' ? 400 : 5000);
     const retry = window.setInterval(autoProbe, 30000);
@@ -681,37 +691,56 @@ function App() {
   }, [privateGateway.status]);
 
   const askPrivateAgent = async (question, reportField = '') => {
+    if (question === null) { assistantAbortRef.current?.abort(); return; }
     if (!session || !question?.trim()) return;
     if (privateGateway.status !== 'online' || !privateGateway.url) {
-      setNotice('请先在“系统连接 → 私有化网关”中连接局域网网关');
-      return;
+      setNotice('请先在“系统连接 → 局域网服务”中连接网关', 'info'); return;
     }
-    const formalRecords = records.filter((item) => item.sessionId === session.id && !item.example);
+    assistantAbortRef.current?.abort();
+    const controller = new AbortController(); assistantAbortRef.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 90000);
+    const sessionId = session.id;
+    const formalRecords = records.filter((item) => item.sessionId === sessionId && !item.example);
     const latest = [...formalRecords].reverse()[0];
     const calculation = calculateExperiment(session, records);
+    const body = JSON.stringify({
+      question: question.trim(), session_id: sessionId, experiment: session.title,
+      current_step: session.steps[session.currentStep] || '',
+      latest_measurement: latest ? `${latest.label}：${latest.value}` : '尚无正式记录',
+      measurements: formalRecords.slice(-30).map((item) => `${item.time}｜${item.step}｜${item.label}：${item.value}`),
+      calculation_summary: calculation?.summary || calculation?.empty || '本实验暂无确定性计算结果',
+    });
+    let partial = '';
     setAssistantReply({ status: 'loading', question: question.trim(), answer: '', references: [], reportField });
     try {
-      const response = await fetch(`${privateGateway.url}/api/v1/agent/answer`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: question.trim(), session_id: session.id, experiment: session.title,
-          current_step: session.steps[session.currentStep] || '',
-          latest_measurement: latest ? `${latest.label}：${latest.value}` : '尚无正式记录',
-          measurements: formalRecords.slice(-30).map((item) => `${item.time}｜${item.step}｜${item.label}：${item.value}`),
-          calculation_summary: calculation?.summary || calculation?.empty || '本实验暂无确定性计算结果',
-        }),
+      let response = await fetch(`${privateGateway.url}/api/v1/voice/stream`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: controller.signal,
       });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
-      const answer = payload.answer || '未收到有效回答';
-      setAssistantReply({ status: 'ready', question: question.trim(), answer, references: payload.references || [], reportField });
-      if (reportField === 'analysis' || reportField === 'conclusion') {
-        setReportNotes((items) => ({ ...items, [session.id]: { ...(items[session.id] || {}), [reportField]: answer } }));
+      let payload;
+      if (response.status === 404 || response.status === 405) {
+        response = await fetch(`${privateGateway.url}/api/v1/agent/answer`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: controller.signal,
+        });
+        payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : `HTTP ${response.status}`);
+      } else {
+        if (!response.ok) throw new Error(`流式接口 HTTP ${response.status}`);
+        payload = await readAssistantStream(response, (kind, data, text) => {
+          partial = text;
+          if (assistantAbortRef.current !== controller || controller.signal.aborted) return;
+          if (kind === 'delta' || kind === 'meta') setAssistantReply((previous) => ({ ...previous, status: 'streaming', answer: text, references: data.references || previous.references }));
+        });
       }
+      if (assistantAbortRef.current !== controller || controller.signal.aborted) return;
+      if (typeof payload.answer !== 'string' || !payload.answer.trim()) throw new Error('未收到有效完整回答');
+      setAssistantReply({ status: 'ready', question: question.trim(), answer: payload.answer, references: payload.references || [], reportField });
+      if (reportField === 'analysis' || reportField === 'conclusion') setReportNotes((items) => ({ ...items, [sessionId]: { ...(items[sessionId] || {}), [reportField]: payload.answer } }));
       addEvent('agent', '小安已结合本次实验记录给出指导', question.trim());
     } catch (error) {
-      setAssistantReply({ status: 'error', question: question.trim(), answer: error.message || '局域网智能体暂不可用', references: [] });
-    }
+      if (assistantAbortRef.current !== controller) return;
+      const explanation = error.name === 'AbortError' ? '回答已停止，当前部分内容未写入报告。' : `回答未完成：${error.message || '网关暂不可用'}。部分内容未写入报告。`;
+      setAssistantReply({ status: 'error', question: question.trim(), answer: [explanation, partial || error.partial].filter(Boolean).join('\n\n'), references: [] });
+    } finally { clearTimeout(timeout); }
   };
 
   const askResearchAssistant = async (messages, useWeb, think) => {
@@ -732,7 +761,7 @@ function App() {
       experiment: accessibleSession.title,
       current_step: `第 ${accessibleSession.currentStep + 1}/${accessibleSession.steps.length} 步：${accessibleSession.steps[accessibleSession.currentStep] || ''}`,
       measurements: formalRecords.map((item) => `${item.time}｜${item.step}｜${item.label}：${item.value}`),
-      environment: live ? `温度 ${fmt(topStatus.temperature)} °C，湿度 ${fmt(topStatus.humidity)} %，CO₂ ${fmt(topStatus.co2_ppm, 0)} ppm，烟雾 ${fmt(topStatus.smoke_raw, 0)}，风险 ${percent(topStatus.risk_fused)}` : '',
+      environment: live ? `温度 ${fmt(topStatus.temperature)} °C，湿度 ${fmt(topStatus.humidity)} %，eCO₂ ${fmt(topStatus.co2_ppm, 0)} ppm，烟雾 ${fmt(topStatus.smoke_raw, 0)}，风险 ${percent(topStatus.risk_fused)}` : '',
     } : undefined;
     try {
       const response = await fetch(`${privateGateway.url}/api/v1/ai/chat`, {
@@ -806,7 +835,7 @@ function App() {
       <aside className="sidebar">
         <button className="brand" onClick={() => setActiveView('overview')} aria-label="返回总览">
           <span className="brand-dot"><WaveSine size={23} weight="bold" /></span>
-          <span><strong>小安实验智护</strong><small>实验过程与安全协作平台</small></span>
+          <span><strong>小安实验智护</strong><small>实验安全监管与指导</small></span>
         </button>
 
         <nav className="main-nav" aria-label="主导航">
@@ -835,10 +864,10 @@ function App() {
           </div>
         </header>
 
-        {activeView === 'overview' && <Overview user={user} session={accessibleSession} status={topStatus} events={accessibleEvents} assistantContextState={assistantContextState} onContinue={() => setActiveView('experiment-detail')} onFinish={finishExperiment} onChooseExperiment={() => setActiveView('experiments')} onLogin={() => setIdentityOpen(true)} onConnect={() => setConnectionOpen(true)} onSafety={() => setActiveView('safety')} />}
+        {activeView === 'overview' && <SafetyDashboard status={topStatus} gateway={privateGateway} user={user} session={accessibleSession} onConnect={() => setConnectionOpen(true)} onSafety={() => { setSafetyTab('现场状态'); setActiveView('safety'); }} onVision={() => { setSafetyTab('视觉证据'); setActiveView('safety'); }} onLogin={() => setIdentityOpen(true)} onLearning={() => setActiveView(accessibleSession ? 'experiment-detail' : 'experiments')} />}
         {(activeView === 'experiments' || activeView === 'experiment-detail') && <ExperimentCenter tab={activeView === 'experiment-detail' ? '当前实验' : experimentTab} setTab={(tab) => { setExperimentTab(tab); setActiveView('experiments'); }} session={accessibleSession} status={topStatus} snapshot={snapshot} records={accessibleRecords} instrument={instrument} sampling={sampling} progress={progress} onSample={startSampling} onRecord={recordManualValue} onRecordTrial={recordExperimentTrial} onCompleteStep={completeCurrentStep} onSelectStep={selectExperimentStep} onFinish={finishExperiment} onCreate={() => requestCreateExperiment('blank')} onUseTemplate={requestCreateExperiment} onOpenReport={() => { setRecordTab('实验报告'); setActiveView('records'); }} gateway={privateGateway} assistantReply={assistantReply} onAskAgent={askPrivateAgent} />}
         {activeView === 'research' && <ResearchAssistant gateway={privateGateway} reply={researchReply} signedIn={role !== 'guest' && Boolean(user.gatewayToken)} onLogin={() => setIdentityOpen(true)} onAsk={askResearchAssistant} onClear={() => setResearchReply({ status: 'idle', think: false, messages: [], localReferences: [], webSources: [], engine: '' })} />}
-        {activeView === 'safety' && <SafetyAndEvidence tab={safetyTab} setTab={setSafetyTab} status={topStatus} history={environmentHistory} patrolUrl={p4Gateway.patrolImageUrl(topStatus)} role={role} onAction={setActionRequest} onUnlock={() => setIdentityOpen(true)} onConnect={() => setConnectionOpen(true)} baseUrl={p4BaseUrl} />}
+        {activeView === 'safety' && <SafetyAndEvidence tab={safetyTab} setTab={setSafetyTab} status={topStatus} history={environmentHistory}  role={role} verifiedTeacher={teacherVerified} onAction={setActionRequest} onUnlock={() => setIdentityOpen(true)} onConnect={() => setConnectionOpen(true)} baseUrl={p4BaseUrl} />}
         {activeView === 'records' && <RecordsAndReports tab={recordTab} setTab={setRecordTab} session={accessibleSession} records={accessibleRecords} snapshot={snapshot} status={topStatus} events={accessibleEvents} onPrint={printReport} onExportWord={exportWordReport} role={role} notes={accessibleSession ? reportNotes[accessibleSession.id] || {} : {}} onNotes={(next) => accessibleSession && setReportNotes((items) => ({ ...items, [accessibleSession.id]: next }))} />}
         {activeView === 'system' && <SystemCenter tab={systemTab} setTab={setSystemTab} status={topStatus} instrument={instrument} baseUrl={p4BaseUrl} shareUrl={shareUrl} qrDataUrl={qrDataUrl} privateGateway={privateGateway} onProbeGateway={probePrivateGateway} onConnect={() => setConnectionOpen(true)} onForget={forgetP4} onIdentity={() => setIdentityOpen(true)} user={user} accounts={visibleAccounts} teacherAdminAuthenticated={teacherAdminAuthenticated} teacherControlAuthorized={teacherVerified} currentNodeId={currentNodeId} currentNodeLabel={currentNodeLabel} onToggleAccount={toggleWebAccount} />}
 
@@ -848,7 +877,7 @@ function App() {
       {newExperimentOpen && <NewExperimentDialog initialTemplateId={typeof newExperimentOpen === 'string' ? newExperimentOpen : 'instrument-wave'} role={role} onClose={() => setNewExperimentOpen(false)} onCreate={createExperiment} />}
       {connectionOpen && <ConnectionDialog initialUrl={p4BaseUrl} shareUrl={shareUrl} qrDataUrl={qrDataUrl} onClose={() => setConnectionOpen(false)} onConnect={connectP4} />}
       {identityOpen && <IdentityDialog user={user} accounts={visibleAccounts} gatewayInitialized={gatewayAuth.initialized} currentNodeId={currentNodeId} currentNodeLabel={currentNodeLabel} onClose={() => setIdentityOpen(false)} onCreateAccount={createWebAccount} onLogin={loginWebAccount} onLogout={() => { setUser(guestUser); setIdentityOpen(false); setNotice('已退出当前 Web 会话', 'info'); }} status={topStatus} />}
-      {actionRequest && <ConfirmActionDialog request={actionRequest} onCancel={() => setActionRequest(null)} onConfirm={confirmAction} live={live} />}
+      {actionRequest && <ConfirmActionDialog request={actionRequest} onCancel={() => setActionRequest(null)} onConfirm={confirmAction} live={canSendPhysicalCommand(topStatus, teacherVerified)} />}
       {notice.text && <div className={`toast ${notice.tone}`} role="status" aria-live="polite">{notice.tone === 'error' ? <WarningCircle size={18} weight="fill" /> : notice.tone === 'info' ? <Info size={18} weight="fill" /> : <CheckCircle size={18} weight="fill" />}{notice.text}</div>}
     </div>
   );
@@ -890,8 +919,9 @@ function Overview({ user, session, status, events, assistantContextState, onCont
 
 function SiteSummary({ status, onSafety, compact = false }) {
   const live = status.state === 'live';
-  const warning = live && Number(status.risk_fused) > .45;
-  return <section className={`panel site-summary ${compact ? '' : 'standalone-summary'}`}><PanelTitle kicker="现场状态" title="实验环境" icon={ShieldCheck} /><div className={`site-conclusion ${warning ? 'warning' : ''} ${live ? '' : 'unknown'}`}><ShieldCheck size={30} weight="duotone" /><div><strong>{!live ? '等待 P4 数据' : warning ? '存在异常证据，需要复核' : '当前未见明显异常'}</strong><span>{live ? `更新于 ${clockLabel(status.lastUpdated)}` : '未连接，不显示环境结论'}</span></div></div><div className="compact-values"><span>温度 <strong>{live ? `${fmt(status.temperature)} °C` : '—'}</strong></span><span>湿度 <strong>{live ? `${fmt(status.humidity)} %` : '—'}</strong></span><span>风险支持 <strong>{live ? percent(status.risk_fused) : '—'}</strong></span></div><button onClick={onSafety}>{live ? '环境与证据' : '连接 P4'} <ArrowRight size={16} /></button></section>;
+  const verdict = safetyVerdict(status);
+  const warning = ['danger', 'warning'].includes(verdict.tone);
+  return <section className={`panel site-summary ${compact ? '' : 'standalone-summary'}`}><PanelTitle kicker="现场状态" title="实验环境" icon={ShieldCheck} /><div className={`site-conclusion ${warning ? 'warning' : ''} ${live ? '' : 'unknown'}`}><ShieldCheck size={30} weight="duotone" /><div><strong>{verdict.title}</strong><span>{live ? `更新于 ${clockLabel(status.lastUpdated)}` : '未连接，不显示环境结论'}</span></div></div><div className="compact-values"><span>温度 <strong>{live ? `${fmt(status.temperature)} °C` : '—'}</strong></span><span>湿度 <strong>{live ? `${fmt(status.humidity)} %` : '—'}</strong></span><span>风险支持 <strong>{live ? percent(status.risk_fused) : '—'}</strong></span></div><button onClick={onSafety}>{live ? '环境与证据' : '连接 P4'} <ArrowRight size={16} /></button></section>;
 }
 
 function KnowledgeStartGrid({ onChoose }) {
@@ -1032,9 +1062,10 @@ function ExperimentWorkspace({ session, status, snapshot, records, instrument, s
 function ExperimentAssistant({ session, gateway, reply, onAsk }) {
   const [question, setQuestion] = useState('');
   const online = gateway?.status === 'online';
+  const generating = ['loading', 'streaming'].includes(reply?.status);
   const submit = (event) => {
     event.preventDefault();
-    if (!question.trim() || reply?.status === 'loading') return;
+    if (!question.trim() || generating) return;
     onAsk(question); setQuestion('');
   };
   const draftAnalysis = () => onAsk('请只依据本次真实记录和确定性计算结果，整理为实验报告的“现象与分析”段。缺少的现象或数据要明确指出，不要补写。', 'analysis');
@@ -1044,11 +1075,12 @@ function ExperimentAssistant({ session, gateway, reply, onAsk }) {
     <div className="knowledge-citations">{session.linkedKnowledgeIds.map((id) => { const card = findKnowledgeCard(id); return card && <span key={id}><BookBookmark size={14} />{card.title}</span>; })}</div>
     {online ? <form className="assistant-ask" onSubmit={submit}>
       <label>例如：这组数据的误差可能来自哪里？<textarea value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="小安会读取当前实验、步骤和最近一条实测记录" rows="3" /></label>
-      <button className="outline-primary" type="submit" disabled={!question.trim() || reply?.status === 'loading'}>{reply?.status === 'loading' ? '正在整理…' : '请小安分析'}</button>
+      <button className="outline-primary" type="submit" disabled={!question.trim() || generating}>{generating ? '正在整理…' : '请小安分析'}</button>
     </form> : <details className="assistant-context" open><summary>为什么暂时不能直接问答？</summary><p>连接局域网私有网关后，小安才会将本步骤与实测记录一起交给本地模型；未连接时只展示离线知识卡片，不伪造 AI 回答。</p></details>}
-    {online && <div className="assistant-draft-actions"><button type="button" onClick={draftAnalysis} disabled={reply?.status === 'loading'}>整理现象与分析</button><button type="button" onClick={draftConclusion} disabled={reply?.status === 'loading'}>生成审慎结论</button></div>}
-    {reply?.status === 'ready' && <div className="assistant-answer"><strong>{reply.reportField === 'analysis' ? '已写入报告草稿：现象与分析' : reply.reportField === 'conclusion' ? '已写入报告草稿：实验结论' : '小安的建议'}</strong><p>{reply.answer}</p>{reply.references?.length > 0 && <small>依据：{reply.references.map((item) => item.topic).join('；')}</small>}</div>}
-    {reply?.status === 'error' && <div className="assistant-answer error"><strong>本地智能体暂不可用</strong><p>{reply.answer}</p></div>}
+    {online && <div className="assistant-draft-actions"><button type="button" onClick={draftAnalysis} disabled={generating}>整理现象与分析</button><button type="button" onClick={draftConclusion} disabled={generating}>生成审慎结论</button></div>}
+    {['ready', 'streaming'].includes(reply?.status) && <div className="assistant-answer"><strong>{reply.status === 'streaming' ? '正在逐段生成 · 尚未写入报告' : reply.reportField === 'analysis' ? '已写入报告草稿：现象与分析' : reply.reportField === 'conclusion' ? '已写入报告草稿：实验结论' : '小安的建议'}</strong><p>{reply.answer}</p>{reply.references?.length > 0 && <small>依据：{reply.references.map((item) => item.topic).join('；')}</small>}</div>}
+    {generating && <button className="secondary" type="button" onClick={() => onAsk(null)}>停止本次回答</button>}
+    {reply?.status === 'error' && <div className="assistant-answer error"><strong>回答已停止或未完成</strong><p>{reply.answer}</p></div>}
   </section>;
 }
 
@@ -1076,7 +1108,7 @@ function ManualMeasurement({ session, records, onRecord, onRecordTrial, status }
     onRecordTrial(trial);
     setTrial(Object.fromEntries(session.recordSchema.map((item) => [item.id, item.defaultValue ?? ''])));
   };
-  return <><div className="measurement-head"><div><span className="section-kicker">实验记录</span><h3>{structured ? '录入一组单摆数据' : '本步骤数据记录'}</h3></div><span className="instrument-badge"><i />实验会话</span></div><div className="manual-capture"><div className="capture-form">{structured ? <>{session.recordSchema.map((item) => <label key={item.id}>{item.label}{item.unit ? `（${item.unit}）` : ''}<input type={item.type === 'number' ? 'number' : 'text'} min={item.min} step={item.type === 'number' ? 'any' : undefined} value={trial[item.id] ?? ''} onChange={(event) => setTrial({ ...trial, [item.id]: event.target.value })} placeholder={item.hint} /></label>)}<button className="solid-primary" onClick={saveTrial} disabled={session.recordSchema.some((item) => item.required && String(trial[item.id] ?? '').trim() === '')}><Plus size={18} />保存这一组数据</button></> : <><label>记录项目<select value={field} onChange={(event) => setField(event.target.value)}>{session.dataFields.map((item) => <option key={item}>{item}</option>)}</select></label><label>实测值或观察<input value={value} onChange={(event) => setValue(event.target.value)} placeholder="例如：3.28 V，或观察到的现象" /></label><button className="solid-primary" onClick={() => { onRecord(field, value); setValue(''); }} disabled={!value.trim()}><Plus size={18} />保存本步骤记录</button></>}</div><div className={`p4-snapshot-strip ${live ? '' : 'unavailable'}`}>{live ? <><span><Thermometer size={18} />温度 <strong>{fmt(status.temperature)} °C</strong></span><span><Drop size={18} />湿度 <strong>{fmt(status.humidity)} %</strong></span><span><Wind size={18} />CO₂ <strong>{fmt(status.co2_ppm, 0)} ppm</strong></span><span><Gauge size={18} />烟雾 <strong>{fmt(status.smoke_raw, 0)}</strong></span></> : <span className="snapshot-unavailable"><Info size={18} /><strong>现场快照未采集</strong>连接并启动 P4 后才会记录环境数据与基线。</span>}</div></div>{calculation && <CalculationPanel calculation={calculation} />}<div className="compact-table"><div className="table-head"><span>时间</span><span>步骤</span><span>记录项目</span><span>值</span><span>来源</span></div>{records.slice(-7).reverse().map((item) => <div className="table-row" key={item.id}><span>{item.time}</span><span>{item.step}</span><strong>{item.label}</strong><span>{item.value}</span><span>{item.source}</span></div>)}{records.length === 0 && <div className="empty-row">还没有记录。选择一个项目，填入读数或观察结果。</div>}</div></>;
+  return <><div className="measurement-head"><div><span className="section-kicker">实验记录</span><h3>{structured ? '录入一组单摆数据' : '本步骤数据记录'}</h3></div><span className="instrument-badge"><i />实验会话</span></div><div className="manual-capture"><div className="capture-form">{structured ? <>{session.recordSchema.map((item) => <label key={item.id}>{item.label}{item.unit ? `（${item.unit}）` : ''}<input type={item.type === 'number' ? 'number' : 'text'} min={item.min} step={item.type === 'number' ? 'any' : undefined} value={trial[item.id] ?? ''} onChange={(event) => setTrial({ ...trial, [item.id]: event.target.value })} placeholder={item.hint} /></label>)}<button className="solid-primary" onClick={saveTrial} disabled={session.recordSchema.some((item) => item.required && String(trial[item.id] ?? '').trim() === '')}><Plus size={18} />保存这一组数据</button></> : <><label>记录项目<select value={field} onChange={(event) => setField(event.target.value)}>{session.dataFields.map((item) => <option key={item}>{item}</option>)}</select></label><label>实测值或观察<input value={value} onChange={(event) => setValue(event.target.value)} placeholder="例如：3.28 V，或观察到的现象" /></label><button className="solid-primary" onClick={() => { onRecord(field, value); setValue(''); }} disabled={!value.trim()}><Plus size={18} />保存本步骤记录</button></>}</div><div className={`p4-snapshot-strip ${live ? '' : 'unavailable'}`}>{live ? <><span><Thermometer size={18} />温度 <strong>{fmt(status.temperature)} °C</strong></span><span><Drop size={18} />湿度 <strong>{fmt(status.humidity)} %</strong></span><span><Wind size={18} />eCO₂ <strong>{fmt(status.co2_ppm, 0)} ppm</strong></span><span><Gauge size={18} />烟雾 <strong>{fmt(status.smoke_raw, 0)}</strong></span></> : <span className="snapshot-unavailable"><Info size={18} /><strong>现场快照未采集</strong>连接并启动 P4 后才会记录环境数据与基线。</span>}</div></div>{calculation && <CalculationPanel calculation={calculation} />}<div className="compact-table"><div className="table-head"><span>时间</span><span>步骤</span><span>记录项目</span><span>值</span><span>来源</span></div>{records.slice(-7).reverse().map((item) => <div className="table-row" key={item.id}><span>{item.time}</span><span>{item.step}</span><strong>{item.label}</strong><span>{item.value}</span><span>{item.source}</span></div>)}{records.length === 0 && <div className="empty-row">还没有记录。选择一个项目，填入读数或观察结果。</div>}</div></>;
 }
 
 function CalculationPanel({ calculation }) {
@@ -1097,7 +1129,7 @@ function TemplateLibrary({ onUse, onCreate }) {
 }
 
 function CustomExperimentIntro({ onCreate }) {
-  return <section className="custom-intro panel"><div><span className="section-kicker">NO-CODE SESSION</span><h2>定义你自己的实验过程</h2><p>不是让 AI 凭空生成一份说明书，而是由你明确实验目的、步骤、数据字段和报告结构；小安在这个边界内提供指导和记录。</p><ol><li><strong>基本信息</strong><span>学科、名称、目的、预计时长</span></li><li><strong>实验步骤</strong><span>操作顺序、完成条件和风险提醒</span></li><li><strong>数据来源</strong><span>手动记录、P4 环境、示波器或 K230 证据</span></li><li><strong>知识与报告</strong><span>选择依据卡片和最终报告章节</span></li></ol><button className="solid-primary" onClick={onCreate}><Plus size={18} />开始定义实验</button></div><div className="custom-boundary"><Info size={26} /><h3>产品边界</h3><p>学生可创建个人实验；教师可审核后发布为班级模板。知识卡会作为回答依据，但不会替代实验指导书、仪器手册或化学品 SDS。</p></div></section>;
+  return <section className="custom-intro panel"><div><span className="section-kicker">NO-CODE SESSION</span><h2>定义你自己的实验过程</h2><p>不是让 AI 凭空生成一份说明书，而是由你明确实验目的、步骤、数据字段和报告结构；小安在这个边界内提供指导和记录。</p><ol><li><strong>基本信息</strong><span>学科、名称、目的、预计时长</span></li><li><strong>实验步骤</strong><span>操作顺序、完成条件和风险提醒</span></li><li><strong>数据来源</strong><span>手动记录、P4 环境、示波器或 MaixCAM Pro 证据</span></li><li><strong>知识与报告</strong><span>选择依据卡片和最终报告章节</span></li></ol><button className="solid-primary" onClick={onCreate}><Plus size={18} />开始定义实验</button></div><div className="custom-boundary"><Info size={26} /><h3>产品边界</h3><p>学生可创建个人实验；教师可审核后发布为班级模板。知识卡会作为回答依据，但不会替代实验指导书、仪器手册或化学品 SDS。</p></div></section>;
 }
 
 function KnowledgeLibrary({ onUseTemplate }) {
@@ -1110,9 +1142,9 @@ function KnowledgeLibrary({ onUseTemplate }) {
   return <div className="knowledge-layout"><section className="knowledge-index panel"><div className="search-line"><MagnifyingGlass size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索实验、仪器或故障现象" /></div><div className="filter-line">{['全部', '电子', '嵌入式', '物理', '化学'].map((item) => <button key={item} className={domain === item ? 'active' : ''} onClick={() => setDomain(item)}>{item}</button>)}</div><div className="knowledge-rows">{filtered.map((card) => <button key={card.id} className={selected?.id === card.id ? 'active' : ''} onClick={() => setSelectedId(card.id)}><span className="domain-tag">{card.domain}</span><span><strong>{card.title}</strong><small>{card.summary}</small></span><CaretRight size={16} /></button>)}</div></section>{selected && <section className="knowledge-detail panel"><div className="knowledge-title"><div><span className="section-kicker">KNOWLEDGE CARD · {selected.version}</span><h2>{selected.title}</h2></div><span className={`offline-chip ${selected.offline ? '' : 'draft'}`}><Database size={15} />{selected.offline ? '离线可用' : '教师草稿'}</span></div><p className="knowledge-summary">{selected.detail}</p><dl><div><dt>存储位置</dt><dd>{selected.origin}</dd></div><div><dt>检索别名</dt><dd>{selected.aliases.join('、')}</dd></div><div><dt>引用来源</dt><dd>{selected.sources.join('；')}</dd></div></dl><div className="knowledge-note"><ShieldCheck size={20} /><p>智能体回答可展开此卡片附带的来源；当前 P4 词法检索尚未把 sources 字段注入回答，局域网 RAG 接入后再显示“本轮已引用”。</p></div>{relatedTemplate && <button className="solid-primary" onClick={() => onUseTemplate(relatedTemplate.id)}><Flask size={18} />以此创建“{relatedTemplate.title}”</button>}</section>}</div>;
 }
 
-function SafetyAndEvidence({ tab, setTab, status, history, patrolUrl, role, onAction, onUnlock, onConnect, baseUrl }) {
-  const tabs = role === 'teacher' ? ['现场状态', '基线与融合', '视觉证据', '处置记录'] : ['现场状态', '基线与融合', '视觉证据'];
-  return <section className="page-view"><PageHeading kicker="安全底座" title="安全与证据" /><SubTabs items={tabs} active={tab} onChange={setTab} />{tab === '现场状态' && <EnvironmentPanel status={status} history={history} />}{tab === '基线与融合' && <FusionPanel status={status} />}{tab === '视觉证据' && <VisionEvidence status={status} patrolUrl={patrolUrl} />}{tab === '处置记录' && <ResponsePanel status={status} role={role} canActuate={role === 'teacher' && status.state === 'live'} onAction={onAction} onUnlock={onUnlock} onConnect={onConnect} baseUrl={baseUrl} />}</section>;
+function SafetyAndEvidence({ tab, setTab, status, history, role, verifiedTeacher, onAction, onUnlock, onConnect, baseUrl }) {
+  const tabs = role === 'teacher' ? ['现场状态', '风险判定', '视觉证据', '处置记录'] : ['现场状态', '风险判定', '视觉证据'];
+  return <section className="page-view"><PageHeading kicker="安全底座" title="安全与证据" /><SubTabs items={tabs} active={tab} onChange={setTab} />{tab === '现场状态' && <EnvironmentPanel status={status} history={history} />}{tab === '风险判定' && <FusionPanel status={status} />}{tab === '视觉证据' && <><MaixLiveVideo /><VisionEvidence status={status} /></>}{tab === '处置记录' && <ResponsePanel status={status} role={role} canActuate={canSendPhysicalCommand(status, verifiedTeacher)} onAction={onAction} onUnlock={onUnlock} onConnect={onConnect} baseUrl={baseUrl} />}</section>;
 }
 
 function EnvironmentPanel({ status, history }) {
@@ -1120,7 +1152,7 @@ function EnvironmentPanel({ status, history }) {
   const defs = {
     temperature: { label: '温度', unit: '°C', baseline: status.baseline?.temp?.mean, minSpan: 4, minStep: 1, digits: 1 },
     humidity: { label: '湿度', unit: '%', baseline: status.baseline?.humidity?.mean, minSpan: 20, minStep: 5, digits: 1 },
-    co2: { label: 'CO₂', unit: 'ppm', baseline: status.baseline?.co2?.mean, minSpan: 200, minStep: 50, digits: 0 },
+    co2: { label: 'eCO₂', unit: 'ppm', baseline: status.baseline?.co2?.mean, minSpan: 200, minStep: 50, digits: 0 },
     smoke: { label: '烟雾原始值', unit: '', baseline: status.baseline?.smoke?.mean, minSpan: 200, minStep: 50, digits: 0 },
     tvoc: { label: 'TVOC', unit: 'ppb', baseline: status.baseline?.tvoc?.mean, minSpan: 200, minStep: 50, digits: 0 },
   };
@@ -1151,23 +1183,20 @@ function EnvironmentPanel({ status, history }) {
   const rows = [
     ['温度', live ? `${fmt(status.temperature)} °C` : '—', status.baseline?.temp?.z, 'S3 → P4'],
     ['湿度', live ? `${fmt(status.humidity)} %` : '—', status.baseline?.humidity?.z, 'S3 → P4'],
-    ['CO₂', live ? `${fmt(status.co2_ppm, 0)} ppm` : '—', status.baseline?.co2?.z, 'S3 → P4'],
+    ['eCO₂', live ? `${fmt(status.co2_ppm, 0)} ppm` : '—', status.baseline?.co2?.z, 'S3 → P4'],
     ['TVOC', live ? `${fmt(status.tvoc_ppb, 0)} ppb` : '—', status.baseline?.tvoc?.z, 'S3 → P4'],
     ['烟雾', live ? fmt(status.smoke_raw, 0) : '—', status.baseline?.smoke?.z, 'S3 → P4'],
   ];
   if (!live) return <section className="panel unavailable-panel"><CloudSlash size={44} weight="duotone" /><h2>尚未收到小安现场数据</h2><p>当前没有启动或连接 P4，因此环境读数、趋势和基线均不可用。页面不会自行生成数值。</p><div className="unknown-facts"><span>环境数据<strong>未采集</strong></span><span>自适应基线<strong>未开始</strong></span><span>风险判断<strong>无法形成</strong></span></div></section>;
-  return <div className="safety-analysis-layout"><section className="panel trend-panel"><div className="trend-head"><PanelTitle kicker="环境趋势" title={`${def.label}：实时值与基线`} icon={ChartLine} /><div className="segmented">{Object.entries(defs).map(([key, item]) => <button key={key} className={metric === key ? 'active' : ''} onClick={() => setMetric(key)}>{item.label}</button>)}</div></div><div className="trend-summary"><span>最新值<strong>{displayValue(currentValue)}</strong></span><span>当前基线<strong>{displayValue(def.baseline)}</strong></span><span>相对偏移<strong className={Number.isFinite(baselineOffset) && Math.abs(baselineOffset) > tickStep ? 'warning' : ''}>{Number.isFinite(baselineOffset) ? `${baselineOffset >= 0 ? '+' : ''}${displayValue(baselineOffset)}` : '暂未提供'}</strong></span></div>{recentHistory.length ? <div className="environment-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={recentHistory} margin={{ top: 18, right: 22, left: 8, bottom: 4 }}><CartesianGrid stroke="#d7ddd9" strokeDasharray="4 4" vertical={false} /><XAxis dataKey="time" tick={{ fontSize: 13, fill: '#68736f' }} tickMargin={10} minTickGap={34} stroke="#a1aaa7" /><YAxis domain={[domainLower, domainUpper]} ticks={yTicks} tick={{ fontSize: 13, fill: '#68736f' }} tickMargin={8} width={def.unit === 'ppm' ? 78 : 64} stroke="#a1aaa7" unit={def.unit ? ` ${def.unit}` : ''} /><Tooltip formatter={(value) => [displayValue(Number(value)), def.label]} labelFormatter={(label) => `采样时间 ${label}`} /><Line type="monotone" dataKey={metric} name={def.label} stroke="#2b7889" strokeWidth={2.6} dot={false} activeDot={{ r: 4 }} connectNulls={false} isAnimationActive={false} />{Number.isFinite(def.baseline) && <ReferenceLine y={def.baseline} stroke="#9b7a49" strokeWidth={1.6} strokeDasharray="6 5" label={{ value: '当前基线', position: 'insideTopRight', fill: '#806438', fontSize: 13 }} />}</LineChart></ResponsiveContainer></div> : <div className="chart-empty">等待第一批真实数据</div>}<p className="chart-caption">仅展示最近五分钟真实采样值；纵轴采用参数化固定最小跨度，避免把轻微传感器抖动夸大成剧烈变化。</p></section><section className="panel sensor-table"><PanelTitle kicker="数据来源" title="传感节点明细" icon={Database} /><div className="table-head"><span>指标</span><span>当前值</span><span>基线偏移</span><span>来源</span></div>{rows.map(([name, value, z, source]) => <div className="table-row" key={name}><strong>{name}</strong><span>{value}</span><span>{Number.isFinite(z) ? `${z >= 0 ? '+' : ''}${fmt(z, 2)} σ` : '暂未提供'}</span><span>{source}</span></div>)}<div className="freshness-note"><Info size={17} /><span>现有 P4 API 尚未导出 S3 时间戳、质量标志和预热进度；缺失信息不会被伪装成“实时可信”。</span></div></section></div>;
+  return <div className="safety-analysis-layout"><section className="panel trend-panel"><div className="trend-head"><PanelTitle kicker="环境趋势" title={`${def.label}：实时值与基线`} icon={ChartLine} /><div className="segmented">{Object.entries(defs).map(([key, item]) => <button key={key} className={metric === key ? 'active' : ''} onClick={() => setMetric(key)}>{item.label}</button>)}</div></div><div className="trend-summary"><span>最新值<strong>{displayValue(currentValue)}</strong></span><span>当前基线<strong>{displayValue(def.baseline)}</strong></span><span>相对偏移<strong className={Number.isFinite(baselineOffset) && Math.abs(baselineOffset) > tickStep ? 'warning' : ''}>{Number.isFinite(baselineOffset) ? `${baselineOffset >= 0 ? '+' : ''}${displayValue(baselineOffset)}` : '暂未提供'}</strong></span></div>{recentHistory.length ? <div className="environment-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={recentHistory} margin={{ top: 18, right: 22, left: 8, bottom: 4 }}><CartesianGrid stroke="#d7ddd9" strokeDasharray="4 4" vertical={false} /><XAxis dataKey="time" tick={{ fontSize: 13, fill: '#68736f' }} tickMargin={10} minTickGap={34} stroke="#a1aaa7" /><YAxis domain={[domainLower, domainUpper]} ticks={yTicks} tick={{ fontSize: 13, fill: '#68736f' }} tickMargin={8} width={def.unit === 'ppm' ? 78 : 64} stroke="#a1aaa7" unit={def.unit ? ` ${def.unit}` : ''} /><Tooltip formatter={(value) => [displayValue(Number(value)), def.label]} labelFormatter={(label) => `采样时间 ${label}`} /><Line type="monotone" dataKey={metric} name={def.label} stroke="#2b7889" strokeWidth={2.6} dot={false} activeDot={{ r: 4 }} connectNulls={false} isAnimationActive={false} />{Number.isFinite(def.baseline) && <ReferenceLine y={def.baseline} stroke="#9b7a49" strokeWidth={1.6} strokeDasharray="6 5" label={{ value: '当前基线', position: 'insideTopRight', fill: '#806438', fontSize: 13 }} />}</LineChart></ResponsiveContainer></div> : <div className="chart-empty">等待第一批真实数据</div>}<p className="chart-caption">仅展示最近五分钟真实采样值；纵轴采用参数化固定最小跨度，避免把轻微传感器抖动夸大成剧烈变化。</p></section><section className="panel sensor-table"><PanelTitle kicker="数据来源" title="传感节点明细" icon={Database} /><div className="table-head"><span>指标</span><span>当前值</span><span>基线偏移</span><span>来源</span></div>{rows.map(([name, value, z, source]) => <div className="table-row" key={name}><strong>{name}</strong><span>{value}</span><span>{Number.isFinite(z) ? `${z >= 0 ? '+' : ''}${fmt(z, 2)} σ` : '暂未提供'}</span><span>{source}</span></div>)}<div className="freshness-note"><Info size={17} /><span>传感质量：{qualityLabel(status.safety?.sensor_quality)}；采样距今：{status.safety?.sensor_age_ms >= 0 ? `${Math.round(status.safety.sensor_age_ms / 1000)} 秒` : '未提供'}。未上报质量信息时，数值仅供核查。</span></div></section></div>;
 }
 
 function FusionPanel({ status }) {
-  if (status.state !== 'live') return <section className="panel unavailable-panel"><SlidersHorizontal size={44} weight="duotone" /><h2>没有证据，暂不融合</h2><p>只有收到 P4 的真实传感器、基线和视觉证据后，系统才会计算风险支持度。未连接不是“低风险”。</p></section>;
-  const sources = [['传感器证据组', status.risk_sensor, '烟雾、气体、温度告警'], ['自适应基线组', status.risk_baseline, status.baseline_ready ? '基线已稳定' : '仍在学习，未知度应提高'], ['视觉证据组', status.risk_vision, status.patrol_image?.len ? `K230 证据 #${status.patrol_image.seq}` : '暂无图像证据'], ['环境负荷组', status.risk_load, '舒适度与环境偏移']];
-  return <div className="fusion-layout"><section className="panel fusion-result"><span className="section-kicker">D-S EVIDENCE</span><div className="fusion-number"><strong>{percent(status.risk_fused)}</strong><span>风险支持度</span></div><h2>{status.risk_fused > .65 ? '高风险证据，需要处置' : status.risk_fused > .3 ? '存在异常证据，建议复核' : '当前证据支持低风险'}</h2><p>该数值表示多路证据对风险命题的支持程度，不是事故发生概率。</p><div className="fusion-missing"><WarningCircle size={19} /><span>未知度和冲突度尚未由现有 P4 Web API 导出，本页不编造数值。</span></div></section><section className="panel fusion-sources"><PanelTitle kicker="EVIDENCE GROUPS" title="证据分组" icon={SlidersHorizontal} />{sources.map(([name, value, note]) => <div className="fusion-source" key={name}><div><strong>{name}</strong><span>{note}</span></div><progress value={Math.max(0, Math.min(1, value || 0))} max="1" /><b>{percent(value)}</b></div>)}<p className="chart-caption">同一传感样本派生的阈值、趋势和基线先组成一个来源组；同一张 K230 图像与视觉模型结论也先组内合并，再进入跨来源融合。</p></section></div>;
+  return <section className="panel unavailable-panel"><ShieldCheck size={36}/><h2>本地阈值与平台视觉提示</h2><p>环境数据由 S3 采集，P4 按有效通道与固定阈值处理报警。平台视觉结果仅供现场核查，执行器操作需在 P4 屏幕确认。</p><p>当前环境质量：{qualityLabel(status.safety?.sensor_quality)}。{hasFreshVision(status) ? status.vision.summary : '暂无有效视觉结论。'}</p></section>;
 }
 
-function VisionEvidence({ status, patrolUrl }) {
-  const hasImage = Boolean(patrolUrl);
-  return <div className="evidence-workspace"><section className="evidence-strip panel"><PanelTitle kicker="K230" title="证据时间线" icon={Camera} /><button className="active"><span>{status.patrol_image?.seq ? `#${status.patrol_image.seq}` : '—'}</span><div><strong>最近巡检证据</strong><small>{status.patrol_image?.age_ms >= 0 ? `${Math.round(status.patrol_image.age_ms / 1000)} 秒前` : '暂无时间'}</small></div></button><button><span>EV</span><div><strong>异常事件证据</strong><small>{status.briefing?.vision_abnormal || 0} 条</small></div></button></section><section className="evidence-image panel">{hasImage ? <img src={patrolUrl} alt="K230 最近巡检证据" /> : <div className="evidence-empty"><Image size={46} weight="duotone" /><strong>还没有可展示的 K230 证据图</strong><span>图像只在事件或人工请求时保存，不作为连续监控视频。</span></div>}<div className="image-caption"><span>获取原因</span><strong>{hasImage ? 'P4 当前缓存的最近证据' : '无'}</strong><span>关联对象</span><strong>当前实验会话 / 安全事件</strong></div></section><aside className="evidence-inspector panel"><PanelTitle kicker="REVIEW" title="证据说明" icon={ShieldCheck} /><dl><div><dt>场景</dt><dd>{status.scene || '未判断'}</dd></div><div><dt>图像大小</dt><dd>{status.patrol_image?.len ? `${Math.round(status.patrol_image.len / 1024)} KB` : '—'}</dd></div><div><dt>视觉支持</dt><dd>{percent(status.risk_vision)}</dd></div><div><dt>人工复核</dt><dd>待复核</dd></div></dl><div className="freshness-note"><Info size={17} /><span>现有 Web API 尚无“手动巡检”命令；需在 P4 屏幕或语音端触发后，网页读取最新证据。</span></div></aside></div>;
+function VisionEvidence({ status }) {
+  return <section className="panel"><h2>平台视觉结论</h2><p>{hasFreshVision(status) ? status.vision.summary : '等待平台返回有效分析结果'}</p><p>{hasFreshVision(status) ? status.vision.action : '现场图片由 MaixCAM Pro 上传到平台；本机人脸画面不用于现场分析。'}</p><p>视觉提示需人工核查，设备操作请在 P4 屏幕确认。</p></section>;
 }
 
 function ResponsePanel({ status, role, canActuate, onAction, onUnlock, onConnect, baseUrl }) {
@@ -1177,9 +1206,9 @@ function ResponsePanel({ status, role, canActuate, onAction, onUnlock, onConnect
     { title: status.door_open ? '关闭门禁' : '临时开门', command: status.door_open ? 'door_close' : 'door_open', icon: DoorOpen, device: 'SG90 模拟门禁', route: 'P4 → UART → S3', state: status.door_open ? 'P4 命令镜像：开启' : 'P4 命令镜像：关闭' },
   ];
   const unlocked = canActuate;
-  const lockMessage = status.state !== 'live' ? '先连接当前 P4，才能查看和下发命令。' : role === 'teacher' ? '教师管理员可执行现场处置；每次动作仍需确认。' : '当前账号没有现场处置权限。';
-  const lockTitle = status.state !== 'live' ? 'P4 未连接，现场控制不可用' : '请先登录后处置';
-  return <div className="response-layout"><section className="panel response-summary"><PanelTitle kicker="登录与回执" title="现场处置" icon={LockKey} /><h2>{unlocked ? '已登录，可发起命令' : lockTitle}</h2><p>{lockMessage}</p>{!unlocked && (status.state !== 'live' ? <button className="outline-primary" onClick={onConnect}><QrCode size={18} />连接当前 P4</button> : <button className="outline-primary" onClick={onUnlock}><Key size={18} />登录学生或教师账号</button>)}<dl className="node-command-target"><div><dt>当前节点</dt><dd>{status.node?.name || baseUrl || '未连接'}</dd></div><div><dt>命令入口</dt><dd>{baseUrl ? `${baseUrl}/api/action` : '未建立'}</dd></div><div><dt>回执边界</dt><dd>P4 受理，不代表物理执行完成</dd></div></dl><div className="access-summary"><span>准入通过 <strong>{status.state === 'live' ? status.briefing?.access_granted || 0 : '—'}</strong></span><span>准入拒绝 <strong>{status.state === 'live' ? status.briefing?.access_denied || 0 : '—'}</strong></span><span>传感告警 <strong>{status.state === 'live' ? status.briefing?.sensor_alarms || 0 : '—'}</strong></span></div></section><section className="panel action-list"><div className="list-header"><span>执行器</span><span>通信路径</span><span>当前命令镜像</span><span>操作</span></div>{actions.map((item) => { const Icon = item.icon; return <div className="action-row" key={item.command}><span><Icon size={20} /><span><strong>{item.device}</strong><small>{item.title}</small></span></span><span>{item.route}</span><span>{status.state === 'live' ? item.state : '状态未知'}</span><button disabled={!unlocked} onClick={() => onAction(item)}>{item.title}</button></div>; })}<div className="receipt-note"><WarningCircle size={18} /><span>现有链路为浏览器 → P4 → S3。P4 API 只返回“命令已受理”，S3 尚无物理状态 ACK，因此页面坚持显示“命令镜像”，不会伪报执行成功。</span></div></section></div>;
+  const lockMessage = status.state !== 'live' ? '先连接当前 P4，才能查看状态。' : status.capabilities?.actuation !== true ? '设备未开放经过验证的远程联动接口，当前只读；现场请使用已验证的本地操作。' : '仅已验证教师可发起处置，每次动作仍需确认。';
+  const lockTitle = status.state !== 'live' ? 'P4 未连接，现场控制不可用' : status.capabilities?.actuation !== true ? '远程联动未开放' : '请先验证教师权限';
+  return <div className="response-layout"><section className="panel response-summary"><PanelTitle kicker="登录与回执" title="现场处置" icon={LockKey} /><h2>{unlocked ? '已登录，可发起命令' : lockTitle}</h2><p>{lockMessage}</p>{!unlocked && (status.state !== 'live' ? <button className="outline-primary" onClick={onConnect}><QrCode size={18} />连接当前 P4</button> : <button className="outline-primary" onClick={onUnlock}><Key size={18} />登录并验证教师权限</button>)}<dl className="node-command-target"><div><dt>当前节点</dt><dd>{status.node?.name || baseUrl || '未连接'}</dd></div><div><dt>命令入口</dt><dd>{baseUrl ? `${baseUrl}/api/action` : '未建立'}</dd></div><div><dt>回执边界</dt><dd>P4 受理，不代表物理执行完成</dd></div></dl><div className="access-summary"><span>准入通过 <strong>{status.state === 'live' ? fmt(status.briefing?.access_granted, 0) : '—'}</strong></span><span>准入拒绝 <strong>{status.state === 'live' ? fmt(status.briefing?.access_denied, 0) : '—'}</strong></span><span>传感告警 <strong>{status.state === 'live' ? fmt(status.briefing?.sensor_alarms, 0) : '—'}</strong></span></div></section><section className="panel action-list"><div className="list-header"><span>执行器</span><span>通信路径</span><span>当前命令镜像</span><span>操作</span></div>{actions.map((item) => { const Icon = item.icon; return <div className="action-row" key={item.command}><span><Icon size={20} /><span><strong>{item.device}</strong><small>{item.title}</small></span></span><span>{item.route}</span><span>{status.state === 'live' && status.capabilities?.actuation === true ? item.state : '状态未验证'}</span><button disabled={!unlocked} onClick={() => onAction(item)}>{item.title}</button></div>; })}<div className="receipt-note"><WarningCircle size={18} /><span>执行器操作入口在 P4 屏幕处置中心，经 UART 交由 S3 执行。Web 只记录事件确认；当前没有门磁或转速物理反馈。</span></div></section></div>;
 }
 
 function RecordsAndReports({ tab, setTab, session, records, snapshot, status, events, onPrint, onExportWord, role, notes, onNotes }) {
@@ -1200,18 +1229,18 @@ function ReportDocument({ session, records, snapshot, status, onPrint, onExportW
   const completed = new Set(session.completedSteps || []);
   const live = status.state === 'live';
   const calculation = calculateExperiment(session, records);
-  return <article className="report-document"><header><div><span>实验报告草稿 · {session.id}</span><h1>{session.title}</h1><p>学生：{session.owner?.name || '未填写'} · 学号：{session.owner?.account || '未填写'} · 开始时间：{new Date(session.startedAt).toLocaleString('zh-CN')}</p></div><div className="report-actions"><button className="solid-primary" onClick={onPrint}><Printer size={18} />打印 / 保存 PDF</button><button className="secondary" onClick={onExportWord}><DownloadSimple size={17} />导出 Word</button></div></header><ReportSection number="01" title="实验目的"><p>{session.goal}</p></ReportSection><ReportSection number="02" title="仪器与材料"><p>{session.instruments.length ? session.instruments.join('、') : '未填写'}</p></ReportSection><ReportSection number="03" title="实验步骤"><ol>{session.steps.map((step, index) => <li key={`${index}-${step}`} className={completed.has(index) ? 'done' : ''}>{step}<span>{completed.has(index) ? '已完成' : '未完成'}</span></li>)}</ol></ReportSection><ReportSection number="04" title="测量与过程数据">{formalRecords.length ? <div className="report-table"><span>时间</span><span>步骤</span><span>记录项目</span><span>结果</span>{formalRecords.map((record) => <React.Fragment key={record.id}><time>{record.time}</time><span>{record.step}</span><span>{record.label}</span><strong>{record.value}</strong></React.Fragment>)}</div> : <p className="report-missing">尚无正式测量记录。请先录入真实读数或观察结果。</p>}</ReportSection>{calculation && <ReportSection number="05" title="自动计算与数据结论">{calculation.empty ? <p className="report-missing">{calculation.empty}</p> : <><p>{calculation.summary}</p><div className="report-table"><span>组次</span><span>摆长</span><span>周期</span><span>计算 g</span>{calculation.trials.map((trial, index) => <React.Fragment key={trial.id}><span>第 {index + 1} 组</span><span>{trial.lengthCm.toFixed(2)} cm</span><span>{trial.period.toFixed(3)} s</span><strong>{trial.g.toFixed(3)} m/s²</strong></React.Fragment>)}</div><p className="calculation-method">{calculation.method}</p></>}</ReportSection>}<ReportSection number={calculation ? '06' : '05'} title="实验期间现场状态">{live ? <p>温度 {fmt(status.temperature)} °C，湿度 {fmt(status.humidity)}%，CO₂ {fmt(status.co2_ppm, 0)} ppm，风险支持度 {percent(status.risk_fused)}。来源：P4 实时快照。</p> : <p className="report-missing">本次尚未采集 P4 环境快照，因此不形成环境或安全结论。</p>}</ReportSection><ReportSection number={calculation ? '07' : '06'} title="分析与结论"><div className="report-editor"><label>现象、误差与问题分析<textarea value={notes.analysis || ''} onChange={(event) => onNotes({ ...notes, analysis: event.target.value })} placeholder="结合实测数据说明现象、误差来源和排查过程" /></label><label>实验结论<textarea value={notes.conclusion || ''} onChange={(event) => onNotes({ ...notes, conclusion: event.target.value })} placeholder="写出由数据支持的结论，不确定内容请注明" /></label>{role === 'teacher' ? <label>教师批注<textarea value={notes.teacherComment || ''} onChange={(event) => onNotes({ ...notes, teacherComment: event.target.value })} placeholder="教师审核时填写" /></label> : <div className="teacher-comment-readonly"><strong>教师批注</strong><p>{notes.teacherComment || '待教师审核后显示；学生账号不能修改。'}</p></div>}</div></ReportSection></article>;
+  return <article className="report-document"><header><div><span>实验报告草稿 · {session.id}</span><h1>{session.title}</h1><p>学生：{session.owner?.name || '未填写'} · 学号：{session.owner?.account || '未填写'} · 开始时间：{new Date(session.startedAt).toLocaleString('zh-CN')}</p></div><div className="report-actions"><button className="solid-primary" onClick={onPrint}><Printer size={18} />打印 / 保存 PDF</button><button className="secondary" onClick={onExportWord}><DownloadSimple size={17} />导出 Word</button></div></header><ReportSection number="01" title="实验目的"><p>{session.goal}</p></ReportSection><ReportSection number="02" title="仪器与材料"><p>{session.instruments.length ? session.instruments.join('、') : '未填写'}</p></ReportSection><ReportSection number="03" title="实验步骤"><ol>{session.steps.map((step, index) => <li key={`${index}-${step}`} className={completed.has(index) ? 'done' : ''}>{step}<span>{completed.has(index) ? '已完成' : '未完成'}</span></li>)}</ol></ReportSection><ReportSection number="04" title="测量与过程数据">{formalRecords.length ? <div className="report-table"><span>时间</span><span>步骤</span><span>记录项目</span><span>结果</span>{formalRecords.map((record) => <React.Fragment key={record.id}><time>{record.time}</time><span>{record.step}</span><span>{record.label}</span><strong>{record.value}</strong></React.Fragment>)}</div> : <p className="report-missing">尚无正式测量记录。请先录入真实读数或观察结果。</p>}</ReportSection>{calculation && <ReportSection number="05" title="自动计算与数据结论">{calculation.empty ? <p className="report-missing">{calculation.empty}</p> : <><p>{calculation.summary}</p><div className="report-table"><span>组次</span><span>摆长</span><span>周期</span><span>计算 g</span>{calculation.trials.map((trial, index) => <React.Fragment key={trial.id}><span>第 {index + 1} 组</span><span>{trial.lengthCm.toFixed(2)} cm</span><span>{trial.period.toFixed(3)} s</span><strong>{trial.g.toFixed(3)} m/s²</strong></React.Fragment>)}</div><p className="calculation-method">{calculation.method}</p></>}</ReportSection>}<ReportSection number={calculation ? '06' : '05'} title="实验期间现场状态">{live ? <p>温度 {fmt(status.temperature)} °C，湿度 {fmt(status.humidity)}%，eCO₂ {fmt(status.co2_ppm, 0)} ppm，风险支持度 {percent(status.risk_fused)}。来源：P4 实时快照。</p> : <p className="report-missing">本次尚未采集 P4 环境快照，因此不形成环境或安全结论。</p>}</ReportSection><ReportSection number={calculation ? '07' : '06'} title="分析与结论"><div className="report-editor"><label>现象、误差与问题分析<textarea value={notes.analysis || ''} onChange={(event) => onNotes({ ...notes, analysis: event.target.value })} placeholder="结合实测数据说明现象、误差来源和排查过程" /></label><label>实验结论<textarea value={notes.conclusion || ''} onChange={(event) => onNotes({ ...notes, conclusion: event.target.value })} placeholder="写出由数据支持的结论，不确定内容请注明" /></label>{role === 'teacher' ? <label>教师批注<textarea value={notes.teacherComment || ''} onChange={(event) => onNotes({ ...notes, teacherComment: event.target.value })} placeholder="教师审核时填写" /></label> : <div className="teacher-comment-readonly"><strong>教师批注</strong><p>{notes.teacherComment || '待教师审核后显示；学生账号不能修改。'}</p></div>}</div></ReportSection></article>;
 }
 
 function SafetyDaily({ status, events }) {
   if (status.state !== 'live') return <section className="panel unavailable-panel"><FileText size={44} weight="duotone" /><h2>暂无运行摘要</h2><p>只有 P4 连接并开始上报环境、基线与事件后，才会生成安全日报；本页不会编造数据。</p></section>;
-  const risk = Number(status.risk_fused);
-  const verdict = risk > .65 ? '高风险，需要处置' : risk > .3 ? '存在异常证据，建议复核' : '当前证据支持低风险';
-  const verdictTone = risk > .65 ? 'danger' : risk > .3 ? 'warning' : 'ok';
+  const risk = hasNumericValue(status.risk_fused) ? Number(status.risk_fused) : null;
+  const verdict = safetyVerdict(status).title;
+  const verdictTone = safetyVerdict(status).tone;
   const evidenceGroups = [
     ['传感器证据组', status.risk_sensor, '烟雾、气体、温度告警'],
     ['自适应基线组', status.risk_baseline, status.baseline_ready ? '基线已稳定' : '仍在学习，未知度应提高'],
-    ['视觉证据组', status.risk_vision, status.patrol_image?.len ? `K230 证据 #${status.patrol_image.seq}` : '暂无图像证据'],
+    ['视觉证据组', status.risk_vision, hasFreshVision(status) ? `平台视觉结果 ${status.vision.frame_id}` : '暂无图像证据'],
     ['环境负荷组', status.risk_load, '舒适度与环境偏移'],
   ];
   const flagTone = (value) => value === true ? 'on' : value === false ? 'off' : 'na';
@@ -1228,7 +1257,7 @@ function SafetyDaily({ status, events }) {
   ];
   const p4Events = status.briefing?.events?.filter(Boolean) || [];
   const timeline = [...(events || []).slice(0, 6), ...p4Events.slice(0, 3).map((title, index) => ({ id: `p4d-${index}`, time: 'P4', type: 'device', title, detail: '来自当前 P4 摘要接口' }))];
-  return <article className="report-document daily"><header><div><span>安全摘要</span><h1>实验室运行摘要</h1><p>生成于 {new Date().toLocaleString('zh-CN')} · 来源：当前 P4 实时快照；未上报的数据不显示。</p></div></header><div className={`daily-verdict ${verdictTone}`}><ShieldCheck size={24} weight="duotone" /><div><strong>{verdict}</strong><span>风险支持度 {percent(risk)}，表示多路证据对风险命题的支持程度，不是事故发生概率。</span></div></div><ReportSection number="01" title="环境状况"><p>温度 {fmt(status.temperature)} °C，湿度 {fmt(status.humidity)}%，CO₂ {fmt(status.co2_ppm, 0)} ppm，TVOC {fmt(status.tvoc_ppb, 0)} ppb，烟雾原始值 {fmt(status.smoke_raw, 0)}。{status.baseline_ready ? '自适应基线已稳定，可对照偏移判断异常。' : '自适应基线仍在学习，偏移判断暂不参与风险。'}</p></ReportSection><ReportSection number="02" title="风险支持度与证据分组">{evidenceGroups.map(([name, value, note]) => <div className="fusion-source" key={name}><div><strong>{name}</strong><span>{note}</span></div><progress value={Math.max(0, Math.min(1, value || 0))} max="1" /><b>{percent(value)}</b></div>)}<p className="chart-caption">未知度与冲突度尚未由现有 P4 Web API 导出，本页不编造数值。</p></ReportSection><ReportSection number="03" title="传感器与执行器"><div className="daily-flag-list">{alarms.map(([name, value, on, off, Icon]) => <span key={name} className={`daily-flag ${flagTone(value)}`}><Icon size={15} /><strong>{name}</strong><em>{flagLabel(value, on, off)}</em></span>)}{actuators.map(([name, value, on, off, Icon]) => <span key={name} className="daily-flag"><Icon size={15} /><strong>{name}</strong><em>{flagLabel(value, on, off)}</em></span>)}</div><p className="chart-caption">红色表示告警或异常；执行器为 P4 命令镜像，仅表示最近一次下发状态，不代表物理执行完成。</p></ReportSection><ReportSection number="04" title="巡检与准入"><p>巡检 {status.briefing?.patrols || 0} 次，视觉异常 {status.briefing?.vision_abnormal || 0} 次，准入通过 {status.briefing?.access_granted || 0} 次，拒绝 {status.briefing?.access_denied || 0} 次，传感告警 {status.briefing?.sensor_alarms || 0} 次。当前场景：{status.scene || '未判断'}。</p></ReportSection><ReportSection number="05" title="事件时间线">{timeline.length ? <div className="daily-events">{timeline.map((event) => <div className="ledger-row" key={event.id}><time>{event.time}</time><span className={`event-mark ${event.type}`} /><div><strong>{event.title}</strong>{event.detail && <p>{event.detail}</p>}</div></div>)}</div> : <p className="report-missing">当前没有已记录的事件。</p>}</ReportSection></article>;
+  return <article className="report-document daily"><header><div><span>安全摘要</span><h1>实验室运行摘要</h1><p>生成于 {new Date().toLocaleString('zh-CN')} · 来源：当前 P4 实时快照；未上报的数据不显示。</p></div></header><div className={`daily-verdict ${verdictTone}`}><ShieldCheck size={24} weight="duotone" /><div><strong>{verdict}</strong><span>风险支持度 {percent(risk)}，表示多路证据对风险命题的支持程度，不是事故发生概率。</span></div></div><ReportSection number="01" title="环境状况"><p>温度 {fmt(status.temperature)} °C，湿度 {fmt(status.humidity)}%，eCO₂ {fmt(status.co2_ppm, 0)} ppm，TVOC {fmt(status.tvoc_ppb, 0)} ppb，烟雾原始值 {fmt(status.smoke_raw, 0)}。{status.baseline_ready ? '自适应基线已稳定，可对照偏移判断异常。' : '自适应基线仍在学习，偏移判断暂不参与风险。'}</p></ReportSection><ReportSection number="02" title="风险支持度与证据分组">{evidenceGroups.map(([name, value, note]) => <div className="fusion-source" key={name}><div><strong>{name}</strong><span>{note}</span></div><progress value={hasNumericValue(value) ? Math.max(0, Math.min(1, Number(value))) : undefined} max="1" /><b>{percent(value)}</b></div>)}<p className="chart-caption">未知度与冲突度尚未由现有 P4 Web API 导出，本页不编造数值。</p></ReportSection><ReportSection number="03" title="传感器与执行器"><div className="daily-flag-list">{alarms.map(([name, value, on, off, Icon]) => <span key={name} className={`daily-flag ${flagTone(value)}`}><Icon size={15} /><strong>{name}</strong><em>{flagLabel(value, on, off)}</em></span>)}{actuators.map(([name, value, on, off, Icon]) => <span key={name} className="daily-flag"><Icon size={15} /><strong>{name}</strong><em>{flagLabel(value, on, off)}</em></span>)}</div><p className="chart-caption">红色表示告警或异常；执行器为 P4 命令镜像，仅表示最近一次下发状态，不代表物理执行完成。</p></ReportSection><ReportSection number="04" title="巡检与准入"><p>巡检 {fmt(status.briefing?.patrols, 0)} 次，视觉异常 {fmt(status.briefing?.vision_abnormal, 0)} 次，准入通过 {fmt(status.briefing?.access_granted, 0)} 次，拒绝 {fmt(status.briefing?.access_denied, 0)} 次，传感告警 {fmt(status.briefing?.sensor_alarms, 0)} 次。当前场景：{status.scene || '未判断'}。</p></ReportSection><ReportSection number="05" title="事件时间线">{timeline.length ? <div className="daily-events">{timeline.map((event) => <div className="ledger-row" key={event.id}><time>{event.time}</time><span className={`event-mark ${event.type}`} /><div><strong>{event.title}</strong>{event.detail && <p>{event.detail}</p>}</div></div>)}</div> : <p className="report-missing">当前没有已记录的事件。</p>}</ReportSection></article>;
 }
 
 function ReviewQueue({ session, onOpen }) {
@@ -1237,14 +1266,14 @@ function ReviewQueue({ session, onOpen }) {
 
 function SystemCenter({ tab, setTab, status, instrument, baseUrl, shareUrl, qrDataUrl, privateGateway, onProbeGateway, onConnect, onForget, onIdentity, user, accounts, teacherAdminAuthenticated, teacherControlAuthorized, currentNodeId, currentNodeLabel, onToggleAccount }) {
   const tabs = ['设备状态', '局域网服务', '扫码连接', '我的账号', ...(teacherAdminAuthenticated ? ['节点管理'] : [])];
-  return <section className="page-view"><PageHeading kicker="设备与账号" title="连接与权限" description="这里仅显示真实已连接的 P4、S3、K230 与局域网服务；未接入仪器不会生成模拟数据。" /><SubTabs items={tabs} active={tab} onChange={setTab} />{tab === '设备状态' && <DeviceTable status={status} privateGateway={privateGateway} />}{tab === '局域网服务' && <PrivateGatewayPanel gateway={privateGateway} onProbe={onProbeGateway} user={user} currentNodeLabel={currentNodeLabel} />}{tab === '扫码连接' && <QrConnectPanel baseUrl={baseUrl} shareUrl={shareUrl} qrDataUrl={qrDataUrl} onConnect={onConnect} onForget={onForget} />}{tab === '我的账号' && <IdentityPanel user={user} status={status} accounts={accounts} teacherAdminAuthenticated={teacherAdminAuthenticated} teacherControlAuthorized={teacherControlAuthorized} currentNodeId={currentNodeId} currentNodeLabel={currentNodeLabel} onIdentity={onIdentity} onToggleAccount={onToggleAccount} />}{tab === '节点管理' && teacherAdminAuthenticated && <NodeFleetPanel status={status} gateway={privateGateway} />}</section>;
+  return <section className="page-view"><PageHeading kicker="设备与账号" title="连接与权限" description="这里仅显示真实已连接的 P4、S3、MaixCAM Pro 与局域网服务；未接入仪器不会生成模拟数据。" /><SubTabs items={tabs} active={tab} onChange={setTab} />{tab === '设备状态' && <DeviceTable status={status} privateGateway={privateGateway} />}{tab === '局域网服务' && <PrivateGatewayPanel gateway={privateGateway} onProbe={onProbeGateway} user={user} currentNodeLabel={currentNodeLabel} />}{tab === '扫码连接' && <QrConnectPanel baseUrl={baseUrl} shareUrl={shareUrl} qrDataUrl={qrDataUrl} onConnect={onConnect} onForget={onForget} />}{tab === '我的账号' && <IdentityPanel user={user} status={status} accounts={accounts} teacherAdminAuthenticated={teacherAdminAuthenticated} teacherControlAuthorized={teacherControlAuthorized} currentNodeId={currentNodeId} currentNodeLabel={currentNodeLabel} onIdentity={onIdentity} onToggleAccount={onToggleAccount} />}{tab === '节点管理' && teacherAdminAuthenticated && <NodeFleetPanel status={status} gateway={privateGateway} />}</section>;
 }
 
 function DeviceTable({ status, privateGateway }) {
   const rows = [
     ['ESP32-P4 中控', status.connected ? '在线' : '未连接', status.connected ? '实时状态、Web、处置命令' : '无现场数据', status.lastUpdated ? clockLabel(status.lastUpdated) : '—'],
-    ['ESP32-S3 传感节点', status.connected ? '经 P4 上报' : '未验证', '预热、滤波、基线输入', status.connected ? '随 P4 快照' : '—'],
-    ['K230 巡检节点', status.patrol_image?.len ? '有证据' : '暂无证据', '事件 / 人工请求证据图', status.patrol_image?.age_ms >= 0 ? `${Math.round(status.patrol_image.age_ms / 1000)} 秒前` : '—'],
+    ['ESP32-S3 传感节点', status.connected && status.safety?.sensor_quality === 'valid' ? '有效采样' : '数据待验证', '预热、滤波、基线输入', status.safety?.sensor_age_ms >= 0 ? `${Math.round(status.safety.sensor_age_ms / 1000)} 秒前` : '未上报采样时间'],
+    ['MaixCAM Pro 巡检节点', status.vision?.ready === true ? '已连接' : '未验证', 'MaixCAM Pro 独立现场证据', hasFreshVision(status) ? `${Math.round(status.vision.age_ms / 1000)} 秒前` : '—'],
     ['小安 AI 网关', privateGateway.status === 'online' ? '在线' : '可选', '对话、知识检索、数据解释、报告整理', privateGateway.status === 'online' ? `${privateGateway.latency} ms` : '未连接'],
   ];
   return <section className="panel device-table"><div className="table-head"><span>节点</span><span>状态</span><span>能力</span><span>最近数据</span></div>{rows.map((row) => <div className="table-row" key={row[0]}><strong>{row[0]}</strong><span className={row[1] === '在线' ? 'online-text' : ''}>{row[1]}</span><span>{row[2]}</span><span>{row[3]}</span></div>)}</section>;
@@ -1263,7 +1292,7 @@ function NodeFleetPanel({ status, gateway }) {
 }
 
 function QrConnectPanel({ baseUrl, shareUrl, qrDataUrl, onConnect, onForget }) {
-  return <div className="qr-connect-layout"><section className="panel qr-panel"><div className="qr-box">{qrDataUrl ? <img src={qrDataUrl} alt="P4 局域网入口二维码" /> : <QrCode size={86} weight="thin" />}</div><div><span className="section-kicker">手机访问</span><h2>{qrDataUrl ? '扫码进入当前 P4' : '连接 P4 后生成二维码'}</h2><p>手机与 P4 需处于同一热点或局域网。可填写 P4 屏幕显示的 IP，系统会自动补全 http://。</p>{shareUrl && <code>{shareUrl}</code>}<div className="button-row"><button className="solid-primary" onClick={onConnect}><LinkSimple size={18} />{baseUrl ? '重新连接' : '连接 P4'}</button>{baseUrl && <button className="secondary" onClick={onForget}>忘记此设备</button>}</div></div></section><section className="panel connection-truth"><PanelTitle kicker="真实能力" title="当前连接" icon={Broadcast} /><dl><div><dt>P4 地址</dt><dd>{baseUrl || '未配置'}</dd></div><div><dt>现场数据</dt><dd>{baseUrl ? '/api/status' : '未接入'}</dd></div><div><dt>巡检图</dt><dd>{baseUrl ? '/api/patrol.jpg' : '未接入'}</dd></div><div><dt>物理控制</dt><dd>已登录用户可逐次确认下发</dd></div></dl><div className="freshness-note"><Info size={17} /><span>二维码指向 P4 当前局域网地址；切换热点后应使用 P4 新 IP 重新绑定。</span></div></section></div>;
+  return <div className="qr-connect-layout"><section className="panel qr-panel"><div className="qr-box">{qrDataUrl ? <img src={qrDataUrl} alt="P4 局域网入口二维码" /> : <QrCode size={86} weight="thin" />}</div><div><span className="section-kicker">手机访问</span><h2>{qrDataUrl ? '扫码进入当前 P4' : '连接 P4 后生成二维码'}</h2><p>手机与 P4 需处于同一热点或局域网。可填写 P4 屏幕显示的 IP，系统会自动补全 http://。</p>{shareUrl && <code>{shareUrl}</code>}<div className="button-row"><button className="solid-primary" onClick={onConnect}><LinkSimple size={18} />{baseUrl ? '重新连接' : '连接 P4'}</button>{baseUrl && <button className="secondary" onClick={onForget}>忘记此设备</button>}</div></div></section><section className="panel connection-truth"><PanelTitle kicker="真实能力" title="当前连接" icon={Broadcast} /><dl><div><dt>P4 地址</dt><dd>{baseUrl || '未配置'}</dd></div><div><dt>现场数据</dt><dd>{baseUrl ? '/api/status' : '未接入'}</dd></div><div><dt>巡检图</dt><dd>{baseUrl ? '/api/patrol.jpg' : '未接入'}</dd></div><div><dt>物理控制</dt><dd>设备能力与教师权限均验证后才可下发</dd></div></dl><div className="freshness-note"><Info size={17} /><span>二维码指向 P4 当前局域网地址；切换热点后应使用 P4 新 IP 重新绑定。</span></div></section></div>;
 }
 
 function IdentityPanel({ user, status, accounts, teacherAdminAuthenticated, teacherControlAuthorized, currentNodeLabel, onIdentity, onToggleAccount }) {
@@ -1272,7 +1301,7 @@ function IdentityPanel({ user, status, accounts, teacherAdminAuthenticated, teac
   const canManage = teacherAdminAuthenticated;
   const listedAccounts = canManage ? accounts : accounts.filter((item) => item.id === user.id);
   const ability = user.role === 'teacher' ? (teacherAdminAuthenticated ? '教师管理员 · 多节点管理与现场处置' : '教师人脸审阅，待 PIN 登录') : user.role === 'student' ? '当前节点实验、记录与现场处置' : '未登录，只读浏览';
-  return <div className="identity-workspace"><div className="identity-layout"><section className="panel identity-domain"><Fingerprint size={36} weight="duotone" /><span className="section-kicker">现场准入</span><h2>P4 本地人脸</h2><dl><div><dt>最近验证</dt><dd>{eventFresh ? `${event.name || '已注册人员'} · ${Math.round(Number(event.confidence || 0) * 100)}%` : status.state === 'live' ? '等待 P4 主动验证' : 'P4 未连接'}</dd></div><div><dt>准入通过</dt><dd>{status.state === 'live' ? `${status.briefing?.access_granted || 0} 次` : '—'}</dd></div><div><dt>节点</dt><dd>{currentNodeLabel}</dd></div></dl></section><section className="panel identity-domain"><IdentificationCard size={36} weight="duotone" /><span className="section-kicker">Web 账号</span><h2>{user.role === 'guest' ? '尚未登录' : user.name}</h2><dl><div><dt>账号</dt><dd>{user.account || '—'}</dd></div><div><dt>管理范围</dt><dd>{user.role === 'teacher' ? '多个 P4 节点' : user.nodeLabel || currentNodeLabel}</dd></div><div><dt>当前能力</dt><dd>{ability}</dd></div></dl><button className="outline-primary" onClick={onIdentity}><IdentificationCard size={18} />登录或建号</button></section></div><section className="panel account-directory"><div className="account-directory-head"><div><span className="section-kicker">{canManage ? 'TEACHER ADMIN' : 'CURRENT NODE'}</span><h2>{canManage ? '账号与节点归属' : '我的账号'}</h2></div><span>{listedAccounts.length} 个账号</span></div>{listedAccounts.length ? <div className="account-list"><div className="list-header"><span>姓名 / 账号</span><span>角色</span><span>节点</span><span>状态</span></div>{listedAccounts.map((item) => <div className="account-row" key={item.id}><span><strong>{item.name}</strong><small>{item.account} · {item.group || '未分组'}</small></span><span>{item.role === 'teacher' ? '教师管理员' : '学生'}</span><span>{item.role === 'teacher' ? '多节点' : item.nodeLabel || '节点未标记'}</span><span>{canManage ? <button className={item.enabled ? 'status-button enabled' : 'status-button'} onClick={() => onToggleAccount(item.id, !item.enabled)}>{item.enabled ? '已启用' : '已停用'}</button> : item.enabled ? '已启用' : '已停用'}</span></div>)}</div> : <div className="empty-row">当前还没有可用账号。教师账号可直接创建；学生账号需先连接所属 P4。</div>}<div className="freshness-note"><WarningCircle size={17} /><span>账号和 PIN 会话由局域网网关保存；清除浏览器缓存不会删除账号。</span></div></section></div>;
+  return <div className="identity-workspace"><div className="identity-layout"><section className="panel identity-domain"><Fingerprint size={36} weight="duotone" /><span className="section-kicker">现场准入</span><h2>P4 本地人脸</h2><dl><div><dt>最近验证</dt><dd>{eventFresh ? `${event.name || '已注册人员'} · ${Math.round(Number(event.confidence || 0) * 100)}%` : status.state === 'live' ? '等待 P4 主动验证' : 'P4 未连接'}</dd></div><div><dt>准入通过</dt><dd>{status.state === 'live' ? `${fmt(status.briefing?.access_granted, 0)} 次` : '—'}</dd></div><div><dt>节点</dt><dd>{currentNodeLabel}</dd></div></dl></section><section className="panel identity-domain"><IdentificationCard size={36} weight="duotone" /><span className="section-kicker">Web 账号</span><h2>{user.role === 'guest' ? '尚未登录' : user.name}</h2><dl><div><dt>账号</dt><dd>{user.account || '—'}</dd></div><div><dt>管理范围</dt><dd>{user.role === 'teacher' ? '多个 P4 节点' : user.nodeLabel || currentNodeLabel}</dd></div><div><dt>当前能力</dt><dd>{ability}</dd></div></dl><button className="outline-primary" onClick={onIdentity}><IdentificationCard size={18} />登录或建号</button></section></div><section className="panel account-directory"><div className="account-directory-head"><div><span className="section-kicker">{canManage ? 'TEACHER ADMIN' : 'CURRENT NODE'}</span><h2>{canManage ? '账号与节点归属' : '我的账号'}</h2></div><span>{listedAccounts.length} 个账号</span></div>{listedAccounts.length ? <div className="account-list"><div className="list-header"><span>姓名 / 账号</span><span>角色</span><span>节点</span><span>状态</span></div>{listedAccounts.map((item) => <div className="account-row" key={item.id}><span><strong>{item.name}</strong><small>{item.account} · {item.group || '未分组'}</small></span><span>{item.role === 'teacher' ? '教师管理员' : '学生'}</span><span>{item.role === 'teacher' ? '多节点' : item.nodeLabel || '节点未标记'}</span><span>{canManage ? <button className={item.enabled ? 'status-button enabled' : 'status-button'} onClick={() => onToggleAccount(item.id, !item.enabled)}>{item.enabled ? '已启用' : '已停用'}</button> : item.enabled ? '已启用' : '已停用'}</span></div>)}</div> : <div className="empty-row">当前还没有可用账号。教师账号可直接创建；学生账号需先连接所属 P4。</div>}<div className="freshness-note"><WarningCircle size={17} /><span>账号和 PIN 会话由局域网网关保存；清除浏览器缓存不会删除账号。</span></div></section></div>;
 }
 
 function NewExperimentDialog({ initialTemplateId, onClose, onCreate, role }) {
@@ -1409,7 +1438,7 @@ class AppErrorBoundary extends React.Component {
 }
 
 const sourceLabel = (id) => ({ manual: '手动记录', p4: 'P4 环境', scpi: '示波器', evidence: '图像证据' }[id] || id);
-const sourceDescription = (id) => ({ manual: '学生或教师录入读数和观察', p4: '自动附加实验期间环境快照', scpi: '通过电脑 PyVISA / SCPI 网关读取', evidence: '关联 K230 事件或人工请求图像' }[id] || '');
+const sourceDescription = (id) => ({ manual: '学生或教师录入读数和观察', p4: '自动附加实验期间环境快照', scpi: '通过电脑 PyVISA / SCPI 网关读取', evidence: '关联 MaixCAM Pro 事件或人工请求图像' }[id] || '');
 const knowledgeHint = (session) => {
   const card = findKnowledgeCard(session.linkedKnowledgeIds[0]);
   if (!card) return '当前实验没有绑定知识卡。请先确认步骤、安全边界和需要记录的数据。';

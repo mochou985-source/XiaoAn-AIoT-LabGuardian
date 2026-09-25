@@ -19,14 +19,24 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "esp_err.h"
-#include "sensor_manager.h"
 #include "project_config.h"
+#include "sensor_manager.h"
+#include "voice_transport.h"
 
 /* 异步调用结果回调：err==ESP_OK 时 result 有效 */
 typedef void (*llm_result_cb_t)(esp_err_t err, const char *result);
 
 /* 模块初始化（当前仅打印日志；HTTP client 在每次调用时即时构造） */
 esp_err_t llm_client_init(void);
+
+/* Synchronous, read-only foreground SSE lane. Callback receives borrowed
+ * natural-language text chunks; no partial JSON and no tool execution.
+ * Caller keeps reply storage alive for this function. */
+typedef esp_err_t (*llm_text_delta_cb_t)(const char *text, void *user);
+esp_err_t llm_client_voice_stream(const char *user_text, const sensor_data_t *sensor,
+                                llm_text_delta_cb_t on_delta,
+                                voice_cancel_fn_t cancelled, void *user,
+                                char *reply, size_t reply_capacity);
 
 /* ── 文字模态：环境报警分析 ─────────────────────────────────────── */
 /* 同步：阻塞当前任务直到拿到响应（适合 LCD 立刻显示等场景） */

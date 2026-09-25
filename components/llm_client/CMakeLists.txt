@@ -11,4 +11,5 @@ idf_component_register(
         sensor_manager
         project_config
         storage_manager
+        voice_transport
 )

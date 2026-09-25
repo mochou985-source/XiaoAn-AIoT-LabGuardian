@@ -1,12 +1,12 @@
 #pragma once
 
 /* ================================================================
- * audio_manager — 语音输入（I2S + ES8311） / 输出（SYN6988 TTS）
+ * audio_manager — 语音输入 / 输出（I2S + ES8311）
  * ----------------------------------------------------------------
  * 录音：ES8311 ADC → I2S → PSRAM 缓冲区（16kHz/16bit/stereo）
  * WakeNet 会记住本次唤醒使用的有效时隙，main 从同一时隙抽取
  * 16kHz mono 上传 ASR，避免整段录音结束后被偶发噪声切换通道。
- * 播报：SYN6988 TTS 通过 UART1
+ * 播报：MiMo TTS 返回 PCM，ES8311 DAC → 扬声器播放
  *
  * GPIO 见 project_config.h 的 CFG_AUDIO_*。
  * ================================================================ */
@@ -72,3 +72,33 @@ size_t audio_manager_recorded_bytes(void);
 
 /* 检查是否正在录音 */
 bool audio_manager_is_recording(void);
+
+/* ═══════════════════════════════════════════════════════════════
+ * I2S 播放 API（通过 ES8311 DAC → 扬声器）
+ * 输入格式：24kHz / 16bit / mono PCM（MiMo 默认）；显式 rate API 支持 16kHz
+ * 内部自动转换为 stereo 后写入 I2S TX。
+ * 播放期间录音暂停（共享 I2S 总线）。
+ * ═══════════════════════════════════════════════════════════════ */
+
+/* 阻塞播放：将 pcm_data（mono）复制并转 stereo 后通过 I2S TX 输出，
+ * 函数返回时播放已完成。 */
+esp_err_t audio_manager_play_pcm(const uint8_t *pcm_data, size_t pcm_len);
+
+/* 非阻塞播放：内部启动 FreeRTOS 任务执行播放，函数立即返回。
+ * 可用 audio_manager_is_playing() 查询状态。 */
+esp_err_t audio_manager_play_pcm_async(const uint8_t *pcm_data, size_t pcm_len);
+
+/* 查询是否正在播放 */
+bool audio_manager_is_playing(void);
+
+/* 非阻塞请求停止；工作任务会排除旧数据并恢复录音时钟，不强删任务。 */
+esp_err_t audio_manager_stop_playback(void);
+
+/* One producer must call end on every successfully opened stream, including
+ * failure/cancel. PCM is copied into a bounded PSRAM queue. No AEC: recording
+ * and wake detection are paused throughout playback (half duplex). */
+typedef struct audio_pcm_stream audio_pcm_stream_t;
+esp_err_t audio_manager_pcm_stream_begin(uint32_t sample_rate, audio_pcm_stream_t **out);
+esp_err_t audio_manager_pcm_stream_write(audio_pcm_stream_t *stream, const uint8_t *pcm, size_t len);
+esp_err_t audio_manager_pcm_stream_end(audio_pcm_stream_t *stream);
+esp_err_t audio_manager_play_pcm_rate(const uint8_t *pcm, size_t len, uint32_t sample_rate);

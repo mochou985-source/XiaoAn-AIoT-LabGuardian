@@ -60,7 +60,6 @@ export const makeUnavailableStatus = (overrides = {}) => ({
     confidence: null,
     age_ms: -1,
   },
-  patrol_image: { seq: null, len: 0, age_ms: -1, url: '/api/patrol.jpg' },
   lastUpdated: null,
   ...overrides,
 });
@@ -99,8 +98,9 @@ const withTimeout = async (url, options = {}, timeoutMs = 3500) => {
 
 function assertStatusPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('P4 状态格式无效');
+  if (payload.demo === true || payload.mode === 'demo') throw new Error('接口返回演示数据，未接入真实监测视图');
   const required = ['temperature', 'humidity', 'risk_fused'];
-  if (!required.some((key) => Number.isFinite(Number(payload[key])))) {
+  if (!required.some((key) => Object.prototype.hasOwnProperty.call(payload, key)) && !payload.safety) {
     throw new Error('接口已响应，但不是兼容的 P4 状态接口');
   }
 }
@@ -229,16 +229,14 @@ class P4Gateway {
     return this.lastLiveStatus;
   }
 
-  patrolImageUrl(status) {
-    if (!this.baseUrl || !status?.connected || !status?.patrol_image?.len) return '';
-    return `${this.baseUrl}${status.patrol_image.url}?seq=${status.patrol_image.seq}`;
-  }
 
   async sendAction(command) {
     if (!this.baseUrl) throw new Error('P4 未连接，不能下发现场命令');
+    if (this.lastLiveStatus?.capabilities?.actuation !== true) throw new Error('设备未开放远程联动，命令不会下发');
     const response = await withTimeout(`${this.baseUrl}/api/action?cmd=${encodeURIComponent(command)}`);
     if (!response.ok) throw new Error(`命令返回 HTTP ${response.status}`);
     const result = await response.json();
+    if (result.ok === false || result.accepted === false) throw new Error(result.error || result.message || '设备拒绝了命令');
     return { ...result, receipt: 'P4 已接受命令；当前接口没有物理执行回执' };
   }
 

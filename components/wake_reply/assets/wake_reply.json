@@ -1,0 +1,13 @@
+{
+  "text": "我在。",
+  "voice": "冰糖",
+  "model": "mimo-v2.5-tts",
+  "sample_rate": 24000,
+  "channels": 1,
+  "sample_bits": 16,
+  "bytes": 53760,
+  "duration_ms": 1120,
+  "sha256": "a1e4f1f998c5b6f74ba7f3ea72203253805d3f7acd43e0718e5ae57a6c8a7c40",
+  "style": "中文女声，像现场实验助教。语速稍快，咬字清楚，不要拖腔，不要夸张情绪；数字和单位按口语自然读。",
+  "source": "https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/audio/speech-synthesis-v2.5"
+}

@@ -17,9 +17,9 @@ if(CAM_WEB_HAS_RICH_ASSETS)
         "web_assets/app.css.gz"
     )
     idf_component_register(
-        SRCS "cam_web.c"
+        SRCS "cam_web.c" "cam_notice.c"
         INCLUDE_DIRS "include"
-        REQUIRES esp_http_server vision_manager sensor_manager actuator_manager llm_client
+        REQUIRES esp_http_server llm_client project_config vision_review esp_timer esp_hw_support json
         # ESP-IDF derives linker symbols from the basename (for example
         # _binary_index_html_start), not the relative directory.  Embed only
         # this index file in the rich build so the fallback index cannot
@@ -30,9 +30,9 @@ if(CAM_WEB_HAS_RICH_ASSETS)
 else()
     message(WARNING "cam_web rich Web assets missing; serving lightweight index.html fallback")
     idf_component_register(
-        SRCS "cam_web.c"
+        SRCS "cam_web.c" "cam_notice.c"
         INCLUDE_DIRS "include"
-        REQUIRES esp_http_server vision_manager sensor_manager actuator_manager llm_client
+        REQUIRES esp_http_server llm_client project_config vision_review esp_timer esp_hw_support json
         EMBED_TXTFILES "index.html"
     )
 endif()

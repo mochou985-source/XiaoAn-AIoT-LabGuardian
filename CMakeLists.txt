@@ -2,6 +2,12 @@
 # CMakeLists in this exact order for cmake to work correctly
 cmake_minimum_required(VERSION 3.16)
 
+# Windows limits process command lines; the P4 + ESP-WHO include list can exceed
+# that limit when the checkout is nested under a long desktop/workspace path.
+if(CMAKE_HOST_WIN32)
+    set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON CACHE BOOL "Use compiler response files" FORCE)
+endif()
+
 set(CCACHE_ENABLE 0 CACHE BOOL "Disable ccache in this workspace" FORCE)
 
 set(EXTRA_COMPONENT_DIRS
@@ -13,33 +19,19 @@ set(EXTRA_COMPONENT_DIRS
     components/esp-who/components/who_peripherals/who_usb
 )
 
+# Optional offline builds may reuse an already downloaded, matching component
+# cache. Normal builds use the pinned main/idf_component.yml and IDF manager.
+set(LABGUARDIAN_CACHED_COMPONENTS "" CACHE PATH "Existing managed component cache")
+if(LABGUARDIAN_CACHED_COMPONENTS)
+    list(APPEND EXTRA_COMPONENT_DIRS "${LABGUARDIAN_CACHED_COMPONENTS}")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(labguardian_p4)
 
-# Auto-patch sections.ld to split .dram0.data/.bss into sram_high
-# (GCC 14.2 --enable-non-contiguous-regions broken on RISC-V)
-set(LD_FILE "${CMAKE_BINARY_DIR}/esp-idf/esp_system/ld/sections.ld")
-if(EXISTS "${LD_FILE}")
-    file(READ "${LD_FILE}" _ld)
-
-    # 1: trim .dram0.data, start .dram1.data in sram_high
-    string(REPLACE
-        "*(.jcr)\n    *(.data .data.*)\n    *(.dram1 .dram1.*)\n    _coredump_dram_start"
-        "*(.jcr)\n    *(.data .data.*)\n    *(.dram1 .dram1.*)\n    _data_end_low = ABSOLUTE(.);\n  } > sram_low\n  .dram1.data :\n  {\n    _data_start_high = ABSOLUTE(.);\n    *(.data .data.*)\n    *(.dram1 .dram1.*)\n    _coredump_dram_start"
-        _ld "${_ld}")
-
-    # 2: close new .dram1.data → sram_high, rename old duplicate
-    string(REPLACE
-        "    *libtinyh264.a:h264bsd_vlc.*(.rodata .rodata.* .sdata2 .sdata2.* .srodata .srodata.*)\n    _data_end_low = ABSOLUTE(.);\n  } > sram_low\n  .dram1.data :\n  {\n    _data_start_high = ABSOLUTE(.);\n    *(.data .data.*)\n    *(.dram1 .dram1.*)\n    _coredump_dram_start"
-        "    *libtinyh264.a:h264bsd_vlc.*(.rodata .rodata.* .sdata2 .sdata2.* .srodata .srodata.*)\n    _data_end_high = ABSOLUTE(.);\n  } > sram_high\n  .dram1_old :\n  {\n    _skip = ABSOLUTE(.);\n    *(.data .data.*)\n    *(.dram1 .dram1.*)\n    _coredump_dram_start"
-        _ld "${_ld}")
-
-    # 3: trim .dram0.bss
-    string(REPLACE
-        "     * (See components/esp_system/app.lf).\n\n     */\n    *(.bss .bss.*)\n    *(.dynbss .dynsbss .gnu.linkonce.b .gnu.linkonce.b.* .gnu.linkonce.sb .gnu.linkonce.sb.* .gnu.linkonce.sb2 .gnu.linkonce.sb2.* .sbss .sbss.* .sbss2 .sbss2.* .scommon .share.mem)\n    *(.ext_ram.bss .ext_ram.bss.*)\n    *(COMMON)\n    \n . = ALIGN(4); \n _bss_end_low = ABSOLUTE(.);\n  } > sram_low"
-        "     * (See components/esp_system/app.lf).\n\n     */\n    /* bss -> .dram1.bss in sram_high */\n\n . = ALIGN(4);\n _bss_end_low = ABSOLUTE(.);\n  } > sram_low"
-        _ld "${_ld}")
-
-    file(WRITE "${LD_FILE}" "${_ld}")
-    message(STATUS "sections.ld patched for P4 v1.x SRAM layout")
-endif()
+# ESP-IDF selects the SRAM layout for the configured P4 revision.
+# Never rewrite generated sections.ld here: the old rev1 split mapped data
+# to an undefined sram_low region on rev3, producing a boot-crashing image.
+# Treat linker warnings (including undefined memory regions) as build errors.
+idf_build_get_property(labguardian_elf EXECUTABLE)
+target_link_options(${labguardian_elf} PRIVATE "-Wl,--fatal-warnings")

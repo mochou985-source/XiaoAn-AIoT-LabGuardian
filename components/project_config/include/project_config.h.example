@@ -1,164 +1,78 @@
-﻿#pragma once
+#pragma once
 
-/* ================================================================
- * LabGuardian 鈥?AI 瀹為獙瀹ゅ姪鏁? 缁熶竴閰嶇疆鏂囦欢
- * 鎵€鏈夌‖浠跺紩鑴氥€佷簯绔嚟璇併€佹姤璀﹂槇鍊煎潎鍦ㄦ闆嗕腑绠＄悊銆? * 淇敼姝ゆ枃浠跺悗閲嶆柊缂栬瘧鍗冲彲锛屾棤闇€鏀瑰姩鍚勭粍浠舵簮鐮併€? * ================================================================ */
+// Stable identity for optional LAN voice requests.
+#define CFG_NODE_ID "labguardian-p4"
+/* Public configuration template. Copy to project_config.h and configure locally. */
+#define CFG_WIFI_SSID "YOUR_WIFI_SSID"
+#define CFG_WIFI_PASSWORD ""
+#define CFG_WIFI_MAX_RETRY 5
+#define CFG_WEB_CONSOLE_URL "http://YOUR_GATEWAY_IP:8000/"
+#define CFG_LAN_VOICE_ENABLED 0
+#define CFG_LAN_GATEWAY_HOST "YOUR_GATEWAY_IP"
+#define CFG_LAN_GATEWAY_PORT 8000
+#define CFG_LAN_VOICE_TIMEOUT_MS 5000
+#define CFG_MIMO_API_HOST "token-plan-cn.xiaomimimo.com"
+#define CFG_MIMO_API_KEY ""
+#define CFG_LLM_ENDPOINT 1
+#define CFG_LLM_API_HOST CFG_MIMO_API_HOST
+#define CFG_LLM_API_PATH "/v1/chat/completions"
+#define CFG_LLM_API_KEY ""
+#define CFG_LLM_TEXT_MODEL_ID "mimo-v2.5-pro"
+#define CFG_LLM_VISION_MODEL_ID "mimo-v2.5-pro"
+#define CFG_LLM_TIMEOUT_MS 45000
+#define CFG_LLM_RESPONSE_BUF 8192
+#define CFG_SENSOR_DHT22_GPIO 7
+#define CFG_SENSOR_DOOR_GPIO 5
+#define CFG_SENSOR_SGP30_SDA_GPIO 8
+#define CFG_SENSOR_SGP30_SCL_GPIO 9
+#define CFG_ALARM_CO2_PPM 1500
+#define CFG_ALARM_TVOC_PPB 500
+#define CFG_ALARM_SMOKE_RAW 2800
+#define CFG_ALARM_TEMP_HIGH_C 50.0f
+#define CFG_ACT_BUZZER_GPIO 36
+#define CFG_ACT_SERVO_GPIO 6
+#define CFG_ACT_SERVO_LOCKED_US 500
+#define CFG_ACT_SERVO_OPEN_US 1500
+#define CFG_ACT_SERVO_OPEN_MS 3000
+#define CFG_AUDIO_MIC_MCLK_GPIO 13
+#define CFG_AUDIO_MIC_BCK_GPIO 12
+#define CFG_AUDIO_MIC_WS_GPIO 10
+#define CFG_AUDIO_MIC_DIN_GPIO 11
+#define CFG_AUDIO_SPK_DOUT_GPIO 9
+#define CFG_AUDIO_PA_GPIO 53
+#define CFG_AUDIO_SPK_VOLUME 90
+#define CFG_LCD_H_RES 1024
+#define CFG_LCD_V_RES 600
+#define CFG_LVGL_TICK_MS 5
+#define CFG_TOUCH_I2C_SDA_GPIO 7
+#define CFG_TOUCH_I2C_SCL_GPIO 8
+#define CFG_TOUCH_RST_GPIO -1
+#define CFG_TOUCH_INT_GPIO -1
+#define CFG_CAM_FRAME_WIDTH 640
+#define CFG_CAM_FRAME_HEIGHT 480
+#define CFG_CAM_FPS 18
+#define CFG_CAM_SCCB_SCL_PIN 8
+#define CFG_CAM_SCCB_SDA_PIN 7
+#define CFG_CAM_SCCB_I2C_PORT I2C_NUM_0
+#define CFG_CAM_SCCB_I2C_FREQ 100000
+#define CFG_CAM_HILIGHT_PCT 68
+#define CFG_CAM_WB_R_PCT 104
+#define CFG_CAM_WB_G_PCT 92
+#define CFG_CAM_WB_B_PCT 104
+#define CFG_CAM_PREVIEW_ROTATE_90_CCW 1
+#define CFG_SENSOR_TASK_STACK 4096
+#define CFG_VISION_TASK_STACK 8192
+#define CFG_UI_TASK_STACK 8192
+#define CFG_COMM_TASK_STACK 6144
+#define CFG_DECISION_TASK_STACK 4096
+#define CFG_AUDIO_TASK_STACK 6144
+#define CFG_SENSOR_TASK_PRI 5
+#define CFG_VISION_TASK_PRI 3
+#define CFG_UI_TASK_PRI 4
+#define CFG_COMM_TASK_PRI 5
+#define CFG_DECISION_TASK_PRI 7
+#define CFG_AUDIO_TASK_PRI 5
+#define CFG_FACE_BACKEND_LOCAL_P4 0
 
-/* 鈹€鈹€ WiFi 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_WIFI_SSID               "YOUR_WIFI_SSID"
-#define CFG_WIFI_PASSWORD           "YOUR_WIFI_PASSWORD"
-#define CFG_WIFI_MAX_RETRY          5
-
-/* 鈹€鈹€ MQTT Broker 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_MQTT_BROKER_URI         "mqtt://broker.emqx.io:1883"
-#define CFG_MQTT_CLIENT_ID          "labguardian_p4_01"
-#define CFG_MQTT_USERNAME           ""
-#define CFG_MQTT_PASSWORD_STR       ""
-
-/* 鈹€鈹€ MQTT Topics 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_TOPIC_SENSOR            "labguardian/sensor"
-#define CFG_TOPIC_ALARM             "labguardian/alarm"
-#define CFG_TOPIC_FACE              "labguardian/face"
-#define CFG_TOPIC_LLM               "labguardian/llm"
-#define CFG_TOPIC_VISION            "labguardian/vision"   /* VLM 鍦烘櫙鍒嗘瀽 */
-#define CFG_TOPIC_VOICE             "labguardian/voice"    /* 璇煶鎸囦护鏂囧瓧 */
-#define CFG_TOPIC_REPORT            "labguardian/report"   /* 鏃ユ姤 */
-#define CFG_TOPIC_CMD               "labguardian/cmd"      /* 涓嬭鎺у埗 */
-#define CFG_TOPIC_TELEMETRY         "labguardian/telemetry" /* P4鈫掔綉椤?瀹炴椂閬ユ祴 */
-#define CFG_TOPIC_SNAP              "labguardian/snap"      /* P4鈫掔綉椤?宸℃蹇収 base64 */
-
-/* Web 鍚庡彴鍏ュ彛锛氭瘮璧涚幇鍦轰紭鍏堜娇鐢ㄥ眬鍩熺綉鏁板瓧鍦板潃锛岄伩鍏嶆墜鏈虹儹鐐逛笉瑙ｆ瀽 .local銆?*/
-#define CFG_WEB_CONSOLE_URL         "http://YOUR_LAN_IP:8000/"
-
-/* Private LAN gateway fallback.  Voice keeps local wake/VAD and fast commands.
- * When the public Doubao Agent is unavailable, recognised text plus bounded
- * experiment context may be sent here for a read-only local reply. */
-#define CFG_LAN_VOICE_ENABLED        1
-#define CFG_LAN_GATEWAY_HOST         "YOUR_LAN_IP"
-#define CFG_LAN_GATEWAY_PORT         8000
-#define CFG_LAN_VOICE_TIMEOUT_MS     5000
-
-/* 鈹€鈹€ LLM / VLM API锛堝瓧鑺傝烦鍔ㄧ伀灞卞紩鎿?Ark 璞嗗寘锛?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-/* 绔偣鍒囨崲锛?=ark鍖椾含, 2=vei缃戝叧 */
-#define CFG_LLM_ENDPOINT            2
-
-#if CFG_LLM_ENDPOINT == 1
-  #define CFG_LLM_API_HOST          "ark.cn-beijing.volces.com"
-  #define CFG_LLM_API_PATH          "/api/v3/chat/completions"
-#else
-  #define CFG_LLM_API_HOST          "ai-gateway.vei.volces.com"
-  #define CFG_LLM_API_PATH          "/v1/chat/completions"
-#endif
-
-#define CFG_LLM_API_KEY             "YOUR_ARK_API_KEY"
-#define CFG_LLM_TEXT_MODEL_ID       "doubao-1.5-vision-pro"
-#define CFG_LLM_VISION_MODEL_ID     "doubao-1.5-vision-pro"
-#define CFG_LLM_TIMEOUT_MS          45000
-#define CFG_LLM_RESPONSE_BUF        8192
-
-/* 鐧惧害鐭闊宠瘑鍒嚜璁粌/鑷畾涔夎瘝搴撴ā鍨?ID銆? * 0 = 涓嶅惎鐢紱鍦ㄧ櫨搴︽帶鍒跺彴鍒涘缓瀹為獙鏈璇嶅簱鍚庡～鍏?lm_id锛屽彲鎻愰珮
- * 鈥?55瀹氭椂鍣ㄣ€佹尝褰㈠彂鐢熷櫒銆佺ず娉㈠櫒銆佹帓椋庢墖鈥濈瓑璇嶇殑璇嗗埆浼樺厛绾с€?*/
-#define CFG_BAIDU_ASR_LM_ID         0
-
-/* 1: Baidu short-ASR fast model (recommended for this near-field device).
- * It uses the same 16 kHz PCM request flow as the standard model. */
-#define CFG_BAIDU_ASR_USE_FAST       1
-
-/* 鈹€鈹€ Server閰?鎵嬫満鎺ㄩ€?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define SERVER_CHAN_SENDKEY         "YOUR_SERVERCHAN_SENDKEY"
-#define SERVER_CHAN_URL             "https://sctapi.ftqq.com/" SERVER_CHAN_SENDKEY ".send"
-
-/* 鈹€鈹€ 浼犳劅鍣?GPIO / ADC 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_SENSOR_DHT22_GPIO       7
-#define CFG_SENSOR_DOOR_GPIO        5
-#define CFG_SENSOR_SGP30_SDA_GPIO   8
-#define CFG_SENSOR_SGP30_SCL_GPIO   9
-/* MQ-2 鍦?S3 浼犳劅鍣ㄨ妭鐐逛笂锛孭4 涓嶆帴 */
-
-/* 鈹€鈹€ 鎶ヨ闃堝€?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_ALARM_CO2_PPM           1500
-#define CFG_ALARM_TVOC_PPB          500
-#define CFG_ALARM_SMOKE_RAW         2800
-#define CFG_ALARM_TEMP_HIGH_C       50.0f
-
-/* 鈹€鈹€ 鎵ц鍣?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
- * 2026-06-16锛氳渹楦ｅ櫒涓庤埖鏈哄凡鐗╃悊杩佺Щ鍒?S3 浼犳劅鍣ㄨ妭鐐癸紙鐞嗙嚎锛夈€? *   铚傞福鍣?鈫?S3 GPIO2     鑸垫満 鈫?S3 GPIO1
- * P4 閫氳繃 UART3 缁?S3 涓嬪彂鍛戒护鎵ц锛屼笅闈㈢殑 GPIO/鑴夊鍙傛暟宸茶縼鍒? * S3 鍥轰欢锛圫ensor/main/sensor_main.c锛夐噷閰嶇疆銆? * P4 杩欒竟鍙墿"寮€闂ㄤ繚鎸佹椂闂?鐢ㄤ簬鑷姩閿侀棬鍊掕鏃躲€?*/
-#define CFG_ACT_BUZZER_GPIO         36     /* 宸插簾寮冿紙鐜板湪鍦?S3 GPIO2锛?*/
-#define CFG_ACT_SERVO_GPIO          6      /* 宸插簾寮冿紙鐜板湪鍦?S3 GPIO1锛?*/
-#define CFG_ACT_SERVO_LOCKED_US     500    /* 宸插簾寮冿紝鑸垫満鑴夊鍦?S3 閰嶇疆 */
-#define CFG_ACT_SERVO_OPEN_US       1500   /* 宸插簾寮冿紝鑸垫満鑴夊鍦?S3 閰嶇疆 */
-#define CFG_ACT_SERVO_OPEN_MS       3000   /* 寮€闂ㄤ繚鎸佹椂闂?ms锛圥4 鍊掕鏃讹級*/
-
-/* 鈹€鈹€ 闊抽 GPIO锛圫YN6988 TTS + I2S 楹﹀厠椋?ASR锛?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_AUDIO_SYN6988_TX_GPIO   32     /* UART1 TX 鈫?SYN6988 RX */
-#define CFG_AUDIO_SYN6988_RX_GPIO   33     /* UART1 RX 鈫?SYN6988 TX */
-#define CFG_AUDIO_MIC_MCLK_GPIO     13     /* I2S MCLK */
-#define CFG_AUDIO_MIC_BCK_GPIO      12     /* I2S BCK/SCK */
-#define CFG_AUDIO_MIC_WS_GPIO       10     /* I2S WS/LRCK */
-#define CFG_AUDIO_MIC_DIN_GPIO      11     /* I2S DIN/SD */
-
-/* 鈹€鈹€ 鏄剧ず灞忥紙ESP32-P4 MIPI DSI锛?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_LCD_H_RES               1024
-#define CFG_LCD_V_RES               600
-#define CFG_LVGL_TICK_MS            5
-
-/* 鈹€鈹€ 瑙︽懜锛圙T911 I2C锛岃繛鎺?LCD 瀛愭澘 J6 鈫?搴曟澘 J1锛?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_TOUCH_I2C_SDA_GPIO      7      /* 涓庣浉鏈?SCCB 鍏变韩 I2C_NUM_0 鎬荤嚎 */
-#define CFG_TOUCH_I2C_SCL_GPIO      8      /* 涓庣浉鏈?SCCB 鍏变韩 I2C_NUM_0 鎬荤嚎 */
-#define CFG_TOUCH_RST_GPIO          -1     /* GPIO_NUM_NC: GT911 RST 鏈帴 P4 GPIO锛圠CD RST 鏄?GPIO27锛岄偅鏄?EK79007 鐨勶級 */
-#define CFG_TOUCH_INT_GPIO          -1     /* GPIO_NUM_NC: LVGL TIMER 杞锛屼笉璧颁腑鏂?*/
-
-/* 鈹€鈹€ 鎽勫儚澶达紙MIPI CSI-2 SC2336锛?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_CAM_FRAME_WIDTH         640
-#define CFG_CAM_FRAME_HEIGHT        480
-#define CFG_CAM_FPS                 18      /* 灞忔樉璧版渶杩戦偦蹇矾寰勶紝鍗曞抚寰堣交锛?8fps 娴佺晠锛涘崱鍐嶅洖璋?*/
-#define CFG_CAM_SCCB_SCL_PIN        8
-#define CFG_CAM_SCCB_SDA_PIN        7
-#define CFG_CAM_SCCB_I2C_PORT       I2C_NUM_0
-#define CFG_CAM_SCCB_I2C_FREQ       100000
-/* 杞欢楂樺厜鍘嬪埗绯绘暟锛堟暣鏁帮紝鍗曚綅 %锛屾湁鏁堣寖鍥?1~100锛?00=鍏抽棴锛? * 閲囩敤 sqrt 鏇茬嚎锛氱櫧鑹茶鍘嬪埗鍒版鐧惧垎姣旓紝涓棿鐏?鏆楅儴鍩烘湰涓嶅彉銆? * 瀵规瘮绾挎€ф殫鍖栵細鍚屾牱鎶婄櫧鍘嬪埌 45%锛屼絾鐏拌壊鍙彉鍒?32%锛堟洿鑷劧锛夈€? *   鐧藉ぉ寮哄厜 鈫?40~50锛涘鍐呮甯稿厜 鈫?55~70锛涘叧闂?鈫?100
- * 鍙敼杩欎竴琛岋紝閲嶆柊缂栬瘧鐑у綍鍗冲彲銆?                               */
-#define CFG_CAM_HILIGHT_PCT         45
-
-/* 杞欢鐧藉钩琛★細姣忛€氶亾澧炵泭锛堟暣鏁?%锛?00=涓嶅彉锛夈€? * ISP SWAP_BYTE + 鑷畾涔?IPA JSON 宸插鐞嗗瓧鑺傚簭鍜?AWB锛? * 杩欓噷淇濇寔涓€у嵆鍙€傚鏋滃井璋冨亸鑹诧紝鏀逛笅闈㈠鐩婂啀缂栬瘧鐑у綍锛? *   鍋忕豢 鈫?璋冧綆 CFG_CAM_WB_G_PCT锛堟瘡娆?5%锛? *   鍋忕孩/鍋忚摑 鈫?鐩稿簲璋冧綆 R/B锛涙兂鏁翠綋鎻愪寒鏌愰€氶亾 鈫?璁?>100       */
-#define CFG_CAM_WB_R_PCT            100    /* 绾㈠鐩?% */
-#define CFG_CAM_WB_G_PCT            100    /* 缁垮鐩?% */
-#define CFG_CAM_WB_B_PCT            100    /* 钃濆鐩?% */
-
-/* 浼犳劅鍣ㄨ緭鍑虹敾骞?瑙嗛噹(FOV)锛氬湪 sdkconfig 閲岄€夛紙杩愯鏃?S_FMT 琚┍鍔ㄦ嫆缁濓級銆? *   CONFIG_CAMERA_SC2336_MIPI_IF_FORMAT_INDEX_DEFAULT
- *     = 9  鈫?RAW8 1280x720锛堝ぇ鐢诲箙锛岄檷閲囨牱鍚庘増640x360 姝ｅソ璐存弧棰勮鍗★紝娓呮櫚锛涘綋鍓嶏級
- *     = 11 鈫?RAW8 1024x600锛堜腑蹇冭鍓紝FOV 灏忥紝闄嶉噰鏍峰悗浠?512x300 浼氬亸绯婏級
- *   娉ㄦ剰锛氫箣鍓?1280x720 鍗℃鏄?20fps + vision浼樺厛绾? 鎵€鑷达紝闈炵敾骞呮湰韬紱
- *         鐜伴厤 10fps + 浼樺厛绾?锛?280x720 娓呮櫚涓斾笉鍗°€? *   骞跺悓姝?CONFIG_CAMERA_SC2336_MIPI_DEFAULT_FMT_RAW8_1280X720_30FPS=y
- * sdkconfig 涓?sdkconfig.defaults 閮藉凡鏀广€傛樉绀轰晶鎸夊疄闄呭抚灏哄鑷姩閫傞厤銆?*/
-
-/* 灞忔樉棰勮閫嗘椂閽堟棆杞?0掳锛?=鍚敤锛?=鍏抽棴銆? * 閫傜敤鍦烘櫙锛氭憚鍍忓ご鐗╃悊瀹夎鏂瑰悜涓庡睆骞曚笉涓€鑷存椂锛岃蒋浠剁籂姝ｆ樉绀恒€? * 浠呭奖鍝?LVGL 灞忔樉棰勮锛涗汉鑴告娴?VLM/JPEG 浠嶇敤鍘熷鏂瑰悜銆?*/
-#define CFG_CAM_PREVIEW_ROTATE_90_CCW  1
-
-/* tone-map锛堥珮鍏夊帇鍒?+ 鐧藉钩琛★級鎬诲紑鍏筹細浠讳竴椤瑰亸绂讳腑鎬у嵆鍚敤 */
-#define CFG_CAM_TONEMAP_EN  ((CFG_CAM_HILIGHT_PCT < 100) || \
-    (CFG_CAM_WB_R_PCT != 100) || (CFG_CAM_WB_G_PCT != 100) || \
-    (CFG_CAM_WB_B_PCT != 100))
-
-/* 鈹€鈹€ FreeRTOS 浠诲姟鏍?& 浼樺厛绾?鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-#define CFG_SENSOR_TASK_STACK       4096
-#define CFG_VISION_TASK_STACK       8192
-#define CFG_UI_TASK_STACK           8192
-#define CFG_COMM_TASK_STACK         6144
-#define CFG_DECISION_TASK_STACK     4096
-#define CFG_AUDIO_TASK_STACK        6144
-
-#define CFG_SENSOR_TASK_PRI         5
-#define CFG_VISION_TASK_PRI         3
-#define CFG_UI_TASK_PRI             4
-#define CFG_COMM_TASK_PRI           5
-#define CFG_DECISION_TASK_PRI       7      /* 鏈€楂橈細瀹夊叏鍐崇瓥涓嶅彲寤惰 */
-#define CFG_AUDIO_TASK_PRI          5
-
-/* Vision role split for backend wiring.
- * Local face recognition should move to the P4 camera path.
- * Patrol / inspection should move to the K230 path.
- */
-#define CFG_FACE_BACKEND_LOCAL_P4   0
-#define CFG_PATROL_BACKEND_K230     1
+/* Platform announcements are disabled until a 32+ character shared key is configured. */
+#define CFG_VISION_NOTICE_TOKEN ""

@@ -1,3 +1,0 @@
-dependencies:
-  idf: ">=5.3"
-  espressif/esp_cam_sensor: ">=2.1.0"

@@ -35,6 +35,13 @@ enum {
                              SENSOR_PAYLOAD_TVOC,
 };
 
+/* S3 protocol quality flags: bad/unready channels are omitted, never zero-filled. */
+enum {
+    SENSOR_QUALITY_DHT_INVALID=1U, SENSOR_QUALITY_MQ_INVALID=2U,
+    SENSOR_QUALITY_SGP_INVALID=4U, SENSOR_QUALITY_MQ_WARMUP=8U,
+    SENSOR_QUALITY_SGP_WARMUP=16U, SENSOR_QUALITY_KNOWN=31U,
+};
+
 /* 传感器数据快照（跨任务共享，由内部互斥保护） */
 typedef struct {
     float    temperature;    /* 温度 °C            */

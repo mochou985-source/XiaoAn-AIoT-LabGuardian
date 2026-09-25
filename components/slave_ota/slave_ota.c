@@ -9,11 +9,17 @@
 #include <inttypes.h>
 #include "esp_log.h"
 #include "esp_partition.h"
+#include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "eh_host_cp_ota.h"
 #include "eh_host_sys.h"
 #include "eh_host_api_types.h"
 #include "esp_app_format.h"
 #include "esp_app_desc.h"
+
+/* C6 reset pin on ESP32-P4-Function-EV-Board (active low) */
+#define C6_RESET_GPIO  54
 
 static const char *TAG = "SlaveOTA";
 
@@ -117,17 +123,19 @@ esp_err_t slave_ota_perform(void)
         return ret;
     }
 
-    /* 版本比较 */
+    /* 版本比较 — 只在 C6 报告 0.0.0（无有效固件）时才 OTA。
+     * eh_cp_wifi_sta 的 app_desc.version 可能与 eh_host 报告的格式
+     * 不一致，因此不比较版本号字符串，只判断是否已运行 esp-hosted。 */
     eh_host_coprocessor_fwver_t cur_ver = {0};
     if (eh_host_sys_get_cp_fw_version(&cur_ver) == ESP_OK) {
-        char cur_str[32];
-        snprintf(cur_str, sizeof(cur_str), "%" PRIu32 ".%" PRIu32 ".%" PRIu32,
-                 cur_ver.major1, cur_ver.minor1, cur_ver.patch1);
-        ESP_LOGI(TAG, "Current C6 FW: %s  New FW: %s", cur_str, new_ver);
-        if (strcmp(new_ver, cur_str) == 0) {
-            ESP_LOGI(TAG, "Same version — OTA skipped");
+        ESP_LOGI(TAG, "Current C6 FW: %" PRIu32 ".%" PRIu32 ".%" PRIu32
+                 "  (new image: %s)", cur_ver.major1, cur_ver.minor1,
+                 cur_ver.patch1, new_ver);
+        if (cur_ver.major1 != 0 || cur_ver.minor1 != 0 || cur_ver.patch1 != 0) {
+            ESP_LOGI(TAG, "C6 already has valid esp-hosted firmware — OTA skipped");
             return ESP_ERR_INVALID_STATE;
         }
+        ESP_LOGW(TAG, "C6 reports 0.0.0 (no valid firmware) — will OTA");
     } else {
         ESP_LOGW(TAG, "Cannot read C6 version, proceeding anyway");
     }
@@ -174,6 +182,16 @@ esp_err_t slave_ota_perform(void)
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "OTA activate failed: %d (C6 may need manual reset)", ret);
     }
-    ESP_LOGI(TAG, "C6 OTA done! New FW: %s", new_ver);
+
+    /* Reset C6 via GPIO to apply new firmware */
+    ESP_LOGI(TAG, "Resetting C6 via GPIO[%d]...", C6_RESET_GPIO);
+    gpio_reset_pin(C6_RESET_GPIO);
+    gpio_set_direction(C6_RESET_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(C6_RESET_GPIO, 0);   /* assert reset (active low) */
+    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level(C6_RESET_GPIO, 1);   /* release reset */
+    vTaskDelay(pdMS_TO_TICKS(500));     /* wait for C6 to boot */
+
+    ESP_LOGI(TAG, "C6 OTA done! New FW: %s — C6 reset, host should re-init", new_ver);
     return ESP_OK;
 }
